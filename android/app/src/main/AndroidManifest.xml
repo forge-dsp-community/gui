@@ -11,6 +11,15 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- GALA speed from GPS (#49): asked only when the source GPS is switched on; the service then runs
+         with the foreground type location (after a boot only once the app was in front) -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-feature android:name="android.hardware.location.gps" android:required="false" />
+    <!-- the volume mode in Settings.System (forge_volume_mode) for other system apps; granted to
+         preinstalled apps only, elsewhere the app leaves the key out -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" tools:ignore="ProtectedPermissions" />
     <!-- absolute volume on the USB device (#31): granted only to the app as a privileged system app
          (android/rom/privapp-permissions-forgedsp.xml); otherwise ignored -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_ROUTING" tools:ignore="ProtectedPermissions" />
@@ -23,6 +32,29 @@
         android:description="@string/perm_control_desc"
         android:label="@string/perm_control"
         android:protectionLevel="dangerous" />
+
+    <!-- gui#64: the Forge host service of the head unit ROM (Avant4Car, signature|preinstalled): granted to
+         the app when the ROM ships it preinstalled; the app then talks to the Forge through it instead of
+         opening the CP2102 itself -->
+    <uses-permission android:name="com.avin.avant4.car.permission.FORGE_HOST" />
+    <!-- with the host service the app has no USB permission: the foreground type connectedDevice then needs
+         one of its other prerequisites (Android 14+), this normal permission is one -->
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <queries>
+        <intent>
+            <action android:name="com.avin.avant4.car.action.FORGE_HOST" />
+        </intent>
+    </queries>
+
+    <!-- external level controls (#50): the car app of the head unit (a privileged system app) or an app
+         with the same key moves the level of a target (e.g. the subwoofer on a rotary knob) -->
+    <permission
+        android:name="io.github.psych0d0g.forgedsp.permission.ADJUST_LEVEL"
+        android:description="@string/perm_level_desc"
+        android:label="@string/perm_level"
+        android:protectionLevel="signature|privileged" />
+    <!-- optional: the hint "Sub +2 dB" as an overlay that follows every step; without it a toast -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <application
         android:allowBackup="false"
@@ -61,7 +93,7 @@
         <service
             android:name=".service.ForgeService"
             android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
+            android:foregroundServiceType="connectedDevice|location" />
 
         <receiver
             android:name=".service.BootReceiver"
@@ -77,6 +109,14 @@
             android:permission="io.github.psych0d0g.forgedsp.permission.CONTROL">
             <intent-filter>
                 <action android:name="io.github.psych0d0g.forgedsp.action.SEND" />
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name=".service.LevelReceiver"
+            android:exported="true"
+            android:permission="io.github.psych0d0g.forgedsp.permission.ADJUST_LEVEL">
+            <intent-filter>
+                <action android:name="io.github.psych0d0g.forgedsp.action.ADJUST_LEVEL" />
             </intent-filter>
         </receiver>
     </application>

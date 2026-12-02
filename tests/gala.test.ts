@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyAnswer, emptyModc, emptyState, galaBoost, galaFullAt, galaParams, sumTargets, typeFields, type Field } from "../src/lib/device";
+import { applyAnswer, emptyModc, emptyState, galaBoost, galaFullAt, galaParams, gpsFeedView, sumTargets, typeFields, type Field } from "../src/lib/device";
 import { parseAnswer } from "../src/lib/protocol";
 
 // the block of the firmware's example (docs/port-changes.md, GALA): outputs 1-4, command,
@@ -51,5 +51,21 @@ describe("sums A/B as targets of GALA and the volume block", () => {
     expect(applyAnswer(s, parseAnswer("<.1 system.kmh=[80,50,60,0]")!)).toBe(true);
     expect(s.speed).toEqual({ kmh: 80, vol: 50, bass: 60, source: 0 });
     expect(applyAnswer(s, parseAnswer("<.1 system.kmh=[1,2]")!)).toBe(false);
+  });
+});
+
+describe("GALA speed from the Android app (#49)", () => {
+  const feed = (x: Partial<{ state: string; kmh: number | null; sentMs: number | null; galaCommand: boolean }>) =>
+    ({ state: "FIX", kmh: 72, sentMs: 400, galaCommand: true, ...x });
+  it("shows nothing when the source is off or the app is older", () => {
+    expect(gpsFeedView(undefined, 0)).toEqual({ sending: false, kmh: null, hint: "none" });
+    expect(gpsFeedView(feed({ state: "OFF" }), 0).hint).toBe("none");
+  });
+  it("sends only with a fix, a recent write and a GALA block on the command source", () => {
+    expect(gpsFeedView(feed({}), 0)).toEqual({ sending: true, kmh: 72, hint: "sending" });
+    expect(gpsFeedView(feed({ state: "NO_FIX", kmh: null, sentMs: 5000 }), 0)).toMatchObject({ sending: false, hint: "waiting" });
+    expect(gpsFeedView(feed({ sentMs: 4000 }), 0).sending).toBe(false);
+    expect(gpsFeedView(feed({ galaCommand: false }), 0).hint).toBe("noBlock");
+    expect(gpsFeedView(feed({}), 2).hint).toBe("otherSource");
   });
 });

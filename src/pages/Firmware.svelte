@@ -7,7 +7,7 @@
   import { backupInfo, freeSlot, isPort, parseScan, sdBackup, sdList, sdState, type BackupInfo } from "../lib/device";
   import { describeFlash } from "../lib/boot/identify";
   import { isNative } from "../lib/native";
-  import { androidKeepScreenOn, isAndroid } from "../lib/android";
+  import { androidKeepScreenOn, androidPortDone, isAndroid } from "../lib/android";
   import { openWebSerial } from "../lib/transport/webserial";
   import type { Transport } from "../lib/transport/types";
   import { APP_SIZE, imageKnows, runsPcb30 } from "../lib/boot/client";
@@ -235,6 +235,7 @@
       flow = null;
       running = false; app.exclusive = false;
       androidKeepScreenOn(false);
+      androidPortDone();   // gui#64: the port back to the host service of the ROM
     }
   }
   const pct = (s: { done?: number; total?: number }) => (s.total ? Math.round(((s.done ?? 0) / s.total) * 100) : null);

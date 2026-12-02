@@ -70,6 +70,22 @@ class MainActivity : ComponentActivity() {
         done(runCatching { contentResolver.openOutputStream(uri)!!.use { it.write(data) } }.exceptionOrNull()?.message ?: "")
     }
 
+    // #49: GALA speed from GPS, asked when the source is switched on
+    private val locationPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
+        val granted = r[Manifest.permission.ACCESS_FINE_LOCATION] == true
+        service?.locationAnswered(granted)
+    }
+    fun askLocation() {
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) { service?.locationAnswered(true); return }
+        runCatching { locationPermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) }
+    }
+
+    // in front: the service may take the location now (foreground type location, #49)
+    override fun onResume() {
+        super.onResume()
+        service?.refreshForeground()
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     companion object {
         /** the activity created last: only its GUI talks to the Forge (gui-ng#42) */

@@ -39,6 +39,9 @@
     <p class="small">{t("android.status")}: <strong>{tx(STATUS[s.status ?? "STOPPED"] ?? s.status ?? "")}</strong>
       {#if s.master}· {t("android.master", { ev: s.master.join("/"), db: s.masterValue == null ? "–" : s.masterValue === 0 ? "−∞" : masterDb(s.masterValue).toFixed(1) })}
       {:else if s.status === "ONLINE"}· <span class="warn">{t("android.noMaster")}</span>{/if}</p>
+    {#if s.host}<p class="small" data-testid="android-host"><strong>{t("android.viaHost")}</strong> {t("android.hostVolume")}</p>{/if}
+
+    {#if !s.host}
 
     <div class="choice" role="radiogroup" aria-label={t("android.volume")}>
       {#each MODES as m}
@@ -64,6 +67,7 @@
               <em>{t("android.stepHint")}</em></span></label>
         {/if}
       </div>
+    {/if}
     {/if}
     <label class="row">
       <span><strong>{t("android.autostart")}</strong><small class="muted">{t("android.autostartHint")}</small></span>

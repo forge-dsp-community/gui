@@ -9,4 +9,8 @@
     <string name="note_no_answer">Der Forge antwortet nicht</string>
     <string name="perm_control">den Forge DSP steuern</string>
     <string name="perm_control_desc">Befehle an den Forge DSP am USB-Anschluss senden und seine Antworten und Ereignisse empfangen.</string>
+    <string name="perm_level">Pegel des Forge DSP ändern</string>
+    <string name="perm_level_desc">Den Pegel eines Ziels des Forge DSP (z. B. Subwoofer) schrittweise ändern, etwa mit einem Drehregler des Headunits.</string>
+    <string name="level_overlay">Sub %1$s dB</string>
+    <string name="level_overlay_max">Sub %1$s dB (max.)</string>
 </resources>

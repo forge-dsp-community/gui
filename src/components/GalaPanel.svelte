@@ -3,9 +3,10 @@
   // the device applies now (system.kmh, read once a second while shown) and a test speed for the
   // command source (sent every second, the firmware falls back to 0 km/h after its timeout).
   import { onDestroy } from "svelte";
-  import { t } from "../lib/i18n/index.svelte";
+  import { t, tk, tx } from "../lib/i18n/index.svelte";
   import { app, watchSpeed, writeOnce } from "../lib/app.svelte";
-  import { galaBoost, galaFullAt, galaParams, GALA_NONE, type Modc } from "../lib/device";
+  import { galaBoost, galaFullAt, galaParams, gpsFeedView, GALA_NONE, type Modc } from "../lib/device";
+  import { androidSettings, isAndroid, setAndroidSettings, type AndroidSettings } from "../lib/android";
 
   let { m }: { m: Modc } = $props();
   const p = $derived(galaParams(m));
@@ -26,8 +27,22 @@
   let testOn = $state(false);
   let testKmh = $state(80);
   let testErr = $state("");
+  // #49: the Android app can feed the speed from GPS (service, also without this page); switch and state
+  const android = isAndroid();
+  let aset = $state<AndroidSettings | null>(android ? androidSettings() : null);
+  let gpsErr = $state("");
+  const gps = $derived(gpsFeedView(aset?.gps, p.source));
+  const gpsOn = $derived(aset?.speedSource === "GPS");
+  function setGps(on: boolean) {
+    gpsErr = setAndroidSettings({ speedSource: on ? "GPS" : "OFF" });
+    if (on) testOn = false;
+    aset = androidSettings();
+  }
+  const GPS_STATE: Record<string, string> = { OFF: tk("gala.gpsOff"), NO_PERMISSION: tk("gala.gpsNoPermission"), DENIED: tk("gala.gpsDenied"),
+    DISABLED: tk("gala.gpsDisabled"), BACKGROUND: tk("gala.gpsBackground"), NO_FIX: tk("gala.gpsNoFix"), FIX: tk("gala.gpsFix") };
   const timer = setInterval(async () => {
-    if (!testOn || app.status !== "online") return;
+    if (android) aset = androidSettings();
+    if (!testOn || app.status !== "online" || gpsOn) return;
     testErr = await writeOnce("system.kmh", testKmh);
     if (testErr) testOn = false;
   }, 1000);
@@ -71,7 +86,22 @@
         <div class="vals"><span>{t("gala.volume")} <b class="num">+{dec(live.vol / 10)} dB</b></span>
           <span>{t("gala.bass")} <b class="num">+{dec(live.bass / 10)} dB</b></span></div>
       {/if}
-      {#if p.source === 0}
+      {#if android && aset && aset.speedSource !== undefined}
+        <h4>{t("gala.speedSource")}</h4>
+        <div class="test" role="radiogroup" aria-label={t("gala.speedSource")}>
+          <button class:on={!gpsOn} aria-pressed={!gpsOn} onclick={() => setGps(false)}>{t("gala.srcOff")}</button>
+          <button class:on={gpsOn} aria-pressed={gpsOn} onclick={() => setGps(true)}>GPS</button>
+        </div>
+        {#if gpsOn && aset.gps}
+          <p class="small">{tx(GPS_STATE[aset.gps.state] ?? aset.gps.state)}{#if gps.kmh !== null} · <b class="num">{gps.kmh} km/h</b>{/if}
+            {#if gps.hint === "sending"} · <span class="ok">{t("gala.gpsSending")}</span>{/if}</p>
+          {#if gps.hint === "otherSource"}<p class="warn small">{t("gala.gpsOtherSource")}</p>
+          {:else if gps.hint === "noBlock"}<p class="warn small">{t("gala.gpsNoBlock")}</p>{/if}
+        {/if}
+        <p class="muted small">{t("gala.gpsHint")}</p>
+        {#if gpsErr}<p class="warn small">{gpsErr}</p>{/if}
+      {/if}
+      {#if p.source === 0 && !gpsOn}
         <h4>{t("gala.test")}</h4>
         <div class="test">
           <input class="num short" type="number" min="0" max="300" bind:value={testKmh} aria-label={t("gala.testKmh")} /><i>km/h</i>
@@ -100,6 +130,7 @@
   .legend i { width: .9rem; height: .2rem; border-radius: 2px; display: inline-block; }
   .small { font-size: .82rem; margin: 0; }
   .warn { color: var(--warn); }
+  .ok { color: var(--ok); }
   .now-box { display: grid; gap: .4rem; align-content: start; }
   h4 { margin: .2rem 0 0; font-size: .85rem; color: var(--muted); font-weight: 600; }
   .big { font-size: 1.8rem; font-weight: 600; }

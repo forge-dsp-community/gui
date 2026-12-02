@@ -10,4 +10,8 @@
     <string name="note_no_answer">The Forge does not answer</string>
     <string name="perm_control">control the Forge DSP</string>
     <string name="perm_control_desc">Send commands to the Forge DSP at the USB port and receive its answers and events.</string>
+    <string name="perm_level">change levels of the Forge DSP</string>
+    <string name="perm_level_desc">Move the level of a target of the Forge DSP (e.g. the subwoofer) in steps, e.g. with a rotary knob of the head unit.</string>
+    <string name="level_overlay">Sub %1$s dB</string>
+    <string name="level_overlay_max">Sub %1$s dB (max)</string>
 </resources>
