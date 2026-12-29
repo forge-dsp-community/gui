@@ -103,6 +103,8 @@ class ForgeService : Service() {
     }
     private val waiters = CopyOnWriteArrayList<Waiter>()
     private val lineBuf = StringBuilder()
+    /** #54: event writes of the GUI and of other apps, their values count once the Forge confirmed them */
+    private val eventWrites = EventWrites()
 
     private fun onBytes(b: ByteArray) {
         lastLine = System.currentTimeMillis()
@@ -138,13 +140,22 @@ class ForgeService : Service() {
         if (l.isEvent) CommandReceiver.event(this, l.raw)
         if (l.isEvent && l.register == "preset.loaded") level?.onPresetLoaded(l.value)
         if (master?.any { l.register == "event.$it.value" } == true) l.value?.trim()?.toIntOrNull()?.let { masterValue = it; notifyState(); volume?.onMaster(it) }
+        // #54: "*" carries no value; before, a volume key stepped from the master before the GUI's change.
+        // Not to onMaster: ABSOLUTE would move Android's index at every step of the fader, and the index
+        // coming back would write an older master over the fader.
+        eventWrites.confirmed(l)?.let { v ->
+            if (master?.any { l.register == "event.$it.value" } == true) { masterValue = v; notifyState() }
+        }
         return taken
     }
 
-    /** writes one line or raw bytes; serialised, the port takes one write at a time */
+    /** writes one line or raw bytes; serialised, the port takes one write at a time. own: a line of the
+     *  service itself, not of the GUI or another app (#54) */
     @Synchronized
-    private fun send(data: ByteArray): Boolean {
+    private fun send(data: ByteArray, own: Boolean = true): Boolean {
         val l = link ?: return false
+        // before the write: the answer may come before write() returns
+        if (!quiet) eventWrites.sent(String(data, Charsets.ISO_8859_1), own)
         return runCatching { l.write(data) }.isSuccess
     }
 
@@ -156,7 +167,7 @@ class ForgeService : Service() {
         val w = Waiter(reg, line.trimStart().startsWith("set"))
         waiters.add(w)
         try {
-            if (!send((line.trimEnd() + "\r\n").toByteArray(Charsets.ISO_8859_1))) return emptyList()
+            if (!send((line.trimEnd() + "\r\n").toByteArray(Charsets.ISO_8859_1), own = !fromOutside)) return emptyList()
             if (w.wild) {
                 val start = System.currentTimeMillis()
                 while (true) {
@@ -416,7 +427,7 @@ class ForgeService : Service() {
         val boot = Regex("""^\s*set\S*\s+system\.boot""").containsMatchIn(text)
         quiet = boot || (quiet && System.currentTimeMillis() - lastRaw < 3000)
         if (quiet != wasQuiet) android.util.Log.i("ForgeSvc", "quiet $quiet (line)")
-        send(data)
+        send(data, own = false)
     }
     @Volatile private var lastRaw = 0L
     /** raw bytes of the GUI (bootloader): the service keeps quiet */
@@ -448,6 +459,7 @@ class ForgeService : Service() {
                 when (val r = h.command(a.line, a.timeoutMs)) {
                     is HostLink.Result.Lines -> {
                         lastLine = System.currentTimeMillis()
+                        eventWrites.sent(a.line, own = false)
                         for (x in r.lines) { Line.parse(x)?.let { onLine(it) }; toGui(x.trimEnd('\r', '\n')) }
                     }
                     is HostLink.Result.Refused -> toGui(HostLines.refusal(a.line, "refused by the host service: ${r.why}"))
