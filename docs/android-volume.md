@@ -88,6 +88,9 @@ Found in the device log and the sources, fixed in the app (branch `fix/volume-mo
   the master down instead. Leaving Mirror fixed puts Android back to the index of the master.
 - **Mirror fixed / Remote with the master unknown started at the top** (0 dB): the first key up set
   the master to 0 dB. Now no step without a known master; steps start from the master the Forge has.
+- **A volume key right after a change in the GUI stepped from the old master** (#54): the Forge confirms
+  a `set` without its value, the service learned the new master only from the next poll of the GUI (5 s).
+  -20 → -50 dB in the GUI, then one key up: -19 dB. Now the value of the confirmed line counts.
 - **The service lost the master block** when `get modc.*` got no answer (master `null`, every mode
   silent), and counted unconfirmed master writes as done. It now keeps the known block, takes only
   confirmed writes and logs both (`ForgeVol`).
