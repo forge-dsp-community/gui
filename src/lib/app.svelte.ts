@@ -63,6 +63,7 @@ let transport: Transport | null = null;
 let client: ForgeClient | null = null;
 
 function attach(t: Transport) {
+  dropWrites();
   transport = t;
   // the Android app talks through its service (WebView bridge, USB of the head unit): answers take up to
   // about a second there, sometimes longer while the Forge works through a long command; the 1.5 s of
@@ -101,6 +102,7 @@ async function connectionLost(why: string) {
     return;
   }
   const kind = lastKind;
+  dropWrites();
   await disconnect();
   app.error = t("app.connectionLost", { why });
   // the ESP32 bridge comes back by itself after a restart: try again for a minute
@@ -185,6 +187,8 @@ export async function connect(kind: "usb" | "esp" | "demo" | "sim") {
 }
 
 export async function disconnect() {
+  flushWrites();
+  while (app.writing > 0) await sleep(20);   // the end of a drag still reaches the Forge
   await usbSlow().catch(() => undefined);   // the original GUI finds it at 38400 at once
   await transport?.close().catch(() => undefined);
   transport = null;
@@ -240,6 +244,7 @@ async function ensureIdentity() {
 
 export async function reload() {
   if (!client || app.demo) return;
+  flushWrites();
   app.bootloader = null;   // a firmware runs again (after an update)
   app.status = "reading";
   app.device = await readDevice(client, (p) => (app.progress = p));
@@ -480,6 +485,7 @@ export async function findChain() {
 /** show another device of the chain: everything is read from it */
 export async function selectDevice(n: number) {
   if (!client || n === app.target) return;
+  flushWrites();
   client.target = n as 1 | 2 | 3 | 4 | 5 | 6;
   app.target = n;
   if (app.page === "firmware" && n !== 1) app.page = isAndroid() ? "car" : "overview";
@@ -519,7 +525,7 @@ async function atFastRate(tr: Transport): Promise<boolean> {
 /** the page goes away (closed, reloaded): ask the Forge back to 38400, as far as the browser lets it */
 // (not in the Android app: the service keeps the line and its rate; the activity is recreated, e.g. after
 // the USB permission dialog, and that switch went right through its connect, #42)
-if (typeof window !== "undefined") window.addEventListener("pagehide", () => { if (!isAndroid()) void usbSlow().catch(() => undefined); });
+if (typeof window !== "undefined") window.addEventListener("pagehide", () => { flushWrites(); if (!isAndroid()) void usbSlow().catch(() => undefined); });
 
 /** the bootloader on this port: already in contact (400 ms), or waiting at its start (autobaud for burstMs) */
 async function findBootloader(t: Transport, burstMs: number): Promise<Bootloader | null> {
@@ -687,6 +693,7 @@ export async function query(reg: string): Promise<Answer[]> {
 /** one write that is not a model value (diagnostics); returns the error text or "" */
 export async function writeOnce(reg: string, value: Value, timeoutMs?: number): Promise<string> {
   if (!client) return t("common.notConnected");
+  flushWrites();
   try {
     const r = await client.set(reg, value, { checksum: true, ...(timeoutMs ? { timeoutMs } : {}) });
     const bad = r.find((a) => a.kind === "error");
@@ -809,6 +816,7 @@ export async function withSd<T>(fn: (l: SdLink) => Promise<T>): Promise<T> {
       return bad ? deviceError(bad) : r.some((a) => a.kind === "info") ? "" : t("common.noAnswer");
     },
   };
+  flushWrites();
   app.exclusive = true;
   sdBusy = true;
   try {
@@ -822,6 +830,7 @@ export async function withSd<T>(fn: (l: SdLink) => Promise<T>): Promise<T> {
 /** raw console line */
 export async function sendRaw(line: string) {
   if (!client) return;
+  flushWrites();
   try {
     for (const a of await client.send(line)) applyAnswer(app.device, a);
   } catch (e) {
@@ -842,6 +851,7 @@ export async function sendModc(n: number, before: Modc): Promise<string> {
 /** one set with the value text of a tuning file; returns the error text or "" */
 export async function writeRaw(reg: string, valueText: string): Promise<string> {
   if (!client) return t("common.notConnected");
+  flushWrites();
   try {
     const r = await client.setRaw(reg, valueText, { checksum: true });
     const bad = r.find((a) => a.kind === "error");
@@ -851,39 +861,81 @@ export async function writeRaw(reg: string, valueText: string): Promise<string> 
   }
 }
 
-// One write per register at a time; while it is on its way only the newest value is kept
-// (a slider must not fill the 38400 Bd line).
-const pending = new Map<string, { busy: boolean; next?: Value }>();
+// --- writes of the controls ------------------------------------------------------------------------
+// Per register one write is on its way at a time, then the newest value follows; the last value of a
+// drag is sent in any case. A value equal to the one just sent is left out.
+// The Forge stores what it gets, so most controls also wait WRITE_MS between two values (#55). Not the
+// level faders and the master: a level jumps to its new value, and at 120 ms the steps of a drag got
+// coarse (7 dB instead of 3 dB, 3 s over 40 dB, measured on a 96ELN). The Forge takes 40 to 80 ms per
+// value anyway; storing them less often is up to the firmware. The mixer glides by itself.
+const WRITE_MS = 120;
+const writeMs = (reg: string) => (/^(gain\.(in|out|spdif)|event)\./.test(reg) ? 0 : WRITE_MS);   // event: the master
+interface Slot {
+  c: ForgeClient;
+  /** newest value not sent yet */
+  next?: Value;
+  /** the value sent last while the slot exists; undefined: unknown (failed, or the device may have changed) */
+  sent?: string;
+  /** requests without an answer yet */
+  open: number;
+  /** runs until the next value may go out (WRITE_MS) */
+  timer?: ReturnType<typeof setTimeout>;
+}
+const slots = new Map<string, Slot>();   // registers with a write on its way or just sent
 
 /** Writes a register with checksum. The caller has already put the value into app.device. */
 export function write(reg: string, value: Value) {
   if (!client) return;
   historyTouch();
-  const p = pending.get(reg) ?? { busy: false };
-  pending.set(reg, p);
-  if (p.busy) {
-    p.next = value;
+  const busy = slots.get(reg);
+  if (busy) {
+    busy.next = value;
     return;
   }
-  p.busy = true;
+  const s: Slot = { c: client, next: value, open: 0 };
+  slots.set(reg, s);
   app.writing++;
-  const c = client;
-  (async () => {
-    let v: Value | undefined = value;
-    while (v !== undefined) {
-      try {
-        const r = await c.set(reg, v, { checksum: true });
-        const bad = r.find((a) => a.kind === "error");
-        if (bad) app.error = deviceError(bad);
-      } catch (e) {
-        app.error = explain(e);
-      }
-      v = p.next;
-      p.next = undefined;
-    }
-    p.busy = false;
-    app.writing--;
-  })();
+  sendNext(reg, s);
+}
+function sendNext(reg: string, s: Slot) {
+  const v = s.next!, text = JSON.stringify(v);
+  s.next = undefined;
+  s.sent = text;
+  s.open++;
+  clearTimeout(s.timer);
+  s.timer = setTimeout(() => { s.timer = undefined; advance(reg, s); }, writeMs(reg));
+  const failed = (msg: string) => {
+    if (slots.get(reg) !== s) return;    // disconnected meanwhile
+    app.error = msg;
+    if (s.sent === text) s.sent = undefined;   // the same value may be tried again
+  };
+  s.c.set(reg, v, { checksum: true })
+    .then((r) => { const bad = r.find((a) => a.kind === "error"); if (bad) failed(deviceError(bad)); }, (e) => failed(explain(e)))
+    .finally(() => { s.open--; advance(reg, s); });
+}
+/** the next value once the time is over and the answer is there; the slot ends when nothing is left */
+function advance(reg: string, s: Slot) {
+  if (slots.get(reg) !== s || s.timer !== undefined || s.open > 0) return;
+  if (s.next !== undefined && JSON.stringify(s.next) !== s.sent) return sendNext(reg, s);
+  slots.delete(reg);
+  app.writing--;
+}
+/**
+ * Sends the values still held back now, ahead of whatever is requested next: a preset change, another
+ * device of the chain or a backup must not overtake the end of a drag.
+ */
+function flushWrites() {
+  for (const [reg, s] of slots) {
+    if (s.next !== undefined && JSON.stringify(s.next) !== s.sent) sendNext(reg, s);
+    s.next = undefined;
+    s.sent = undefined;   // what follows may change the register on the device
+  }
+}
+/** the connection is gone: nothing more to send */
+function dropWrites() {
+  for (const s of slots.values()) clearTimeout(s.timer);
+  app.writing -= slots.size;
+  slots.clear();
 }
 
 // --- values that change on their own (#13) ------------------------------------------------------
