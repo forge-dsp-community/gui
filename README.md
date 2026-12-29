@@ -75,7 +75,7 @@ Desktop-App (Tauri, `src-tauri/`): die Web-App im Webview des Systems, dazu in R
 (WebKit hat kein Web Serial), „Speichern unter“ und der Abruf der Firmware-Releases. Bauen: `npx tauri build` (braucht
 Rust; unter Linux `libwebkit2gtk-4.1-dev`, `libudev-dev`). Flatpak: `flatpak/`. Die Builds für alle drei Systeme macht
 `.github/workflows/desktop.yml` (Tag `v*`:
-an das Release, „Run workflow“: nur Artefakte).
+an das Release, ebenfalls erst nach bestandener `ci.yml`, „Run workflow“: nur Artefakte).
 
 Android-App (`android/`, Kotlin): die gebaute Web-App (`dist/`) als Assets in einer WebView
 (`https://appassets.androidplatform.net/assets/index.html`, offline). Die USB-Verbindung zum CP2102 läuft über
@@ -94,7 +94,7 @@ System-API) neben die APK. Andere Apps senden mit der Berechtigung
 (Extra `line`, optional `id`, Paket `io.github.psych0d0g.forgedsp`) und bekommen `…action.ANSWER` (Extras `id`,
 `lines`, ggf. `error`) und die Ereignisse des Forge als `…action.EVENT` (Extra `line`).
 Die Seite *Fahrzeug* und das Touch-Layout gehen auch im Browser: `?skin=touch&page=car`. Die APK baut
-`.github/workflows/android.yml` (jeder Push: Artefakt, Tag `v*`: an das Release), signiert mit dem Release-Schlüssel aus
+`.github/workflows/android.yml` (jeder Push: Artefakt, Tag `v*`: an das Release, aber erst wenn alle Prüfungen aus `ci.yml` bestanden sind, #56), signiert mit dem Release-Schlüssel aus
 den Secrets `ANDROID_KEYSTORE` (base64), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`. Ohne Schlüssel (Forks) nimmt
 er den Debug-Schlüssel, ein Release bricht dann ab. Version aus dem letzten Tag (`1.2.0`, Zwischenstände
 `1.2.0-5-gabc1234`), Versionscode `((x·100+y)·100+z)·1000 + Commits seit dem Tag`. Die App aktualisiert sich selbst aus
