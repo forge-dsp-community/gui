@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushSync, mount, unmount } from "svelte";
-import { app, connect, disconnect, loadPreset, selectDevice, write } from "../../src/lib/app.svelte";
+import { app, connect, disconnect, loadPreset, selectDevice, setMaster, write } from "../../src/lib/app.svelte";
 import { DemoTransport } from "../../src/lib/device/demo";
 import Mixer from "../../src/pages/Mixer.svelte";
 
-// gui#55: the Forge stores every value it gets, so a drag must not send every step of the way
+// gui#55: what a drag sends. Level faders and master as fast as the Forge answers (smooth steps), the
+// other controls at most every 120 ms; the last value always
 let lines: { at: number; text: string }[] = [];
 const sent = (reg: string) => lines.filter((l) => l.text.startsWith("set.") && l.text.includes(` ${reg}=`));
 const values = (reg: string) => sent(reg).map((l) => Number(/=(-?\d+)/.exec(l.text)![1]));
@@ -29,7 +30,7 @@ afterEach(async () => {
 });
 
 describe("writes while a control is dragged (#55)", () => {
-  it("fader of the mixer, 2 s: few writes, the fader follows at once, the final value arrives", async () => {
+  it("fader of the mixer, 2 s: the fader follows at once, one write per answer, the final value arrives", async () => {
     const el = document.createElement("div");
     document.body.appendChild(el);
     const c = mount(Mixer, { target: el });
@@ -50,24 +51,43 @@ describe("writes while a control is dragged (#55)", () => {
     const final = app.device.gain.out[0];          // in the model at once
     await vi.advanceTimersByTimeAsync(500);
     const v = values("gain.out.1");
-    expect(v.length).toBeGreaterThan(5);           // heard while dragging
-    expect(v.length).toBeLessThanOrEqual(19);      // 2 s / 120 ms, first and last
+    expect(v.length).toBeGreaterThan(100);         // no time limit: the demo answers after 15 ms
+    expect(v.length).toBeLessThanOrEqual(2000 / 15 + 2);
     expect(v.at(-1)).toBe(final);
     expect(app.writing).toBe(0);
     unmount(c);
     el.remove();
   });
 
-  it("a single change goes out at once; the next one after 120 ms, only the newest", async () => {
-    write("gain.out.1", 100);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(values("gain.out.1")).toEqual([100]);
-    write("gain.out.1", 101);
-    write("gain.out.1", 102);
-    await vi.advanceTimersByTimeAsync(110);
-    expect(values("gain.out.1")).toEqual([100]);
-    await vi.advanceTimersByTimeAsync(20);
-    expect(values("gain.out.1")).toEqual([100, 102]);
+  it("send level of the mixer, 2 s: few writes, the final value arrives", async () => {
+    for (let v = 0; v < 250; v++) { write("mixer.1.3.7", v); await vi.advanceTimersByTimeAsync(8); }
+    await vi.advanceTimersByTimeAsync(500);
+    const v = values("mixer.1.3.7");
+    expect(v.length).toBeGreaterThan(5);
+    expect(v.length).toBeLessThanOrEqual(19);      // 2 s / 120 ms, first and last
+    expect(v.at(-1)).toBe(249);
+  });
+
+  // levels: after the answer (15 ms in the demo); the others every 120 ms
+  for (const [reg, ms] of [["gain.out.1", 15], ["gain.in.1", 15], ["gain.spdif.1", 15], ["event.58.value", 15], ["mixer.1.3.7", 120], ["delay.1", 120]] as const)
+    it(`${reg}: the first value at once, the newest after ${ms} ms`, async () => {
+      write(reg, 100);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(values(reg)).toEqual([100]);
+      write(reg, 101);
+      write(reg, 102);
+      await vi.advanceTimersByTimeAsync(ms - 5);
+      expect(values(reg)).toEqual([100]);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(values(reg)).toEqual([100, 102]);
+    });
+
+  it("master: the final value on both events", async () => {
+    for (let v = 0; v < 100; v++) { setMaster(v); await vi.advanceTimersByTimeAsync(8); }
+    await vi.advanceTimersByTimeAsync(500);
+    const regs = [...new Set(lines.map((l) => /^set\.1 (event\.\d+\.value)=/.exec(l.text)?.[1]).filter((r) => r !== undefined))];
+    expect(regs.length).toBe(2);
+    for (const r of regs) expect(values(r).at(-1)).toBe(99);
   });
 
   it("the value just sent is not sent again; later it is", async () => {

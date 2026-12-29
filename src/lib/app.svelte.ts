@@ -862,11 +862,14 @@ export async function writeRaw(reg: string, valueText: string): Promise<string> 
 }
 
 // --- writes of the controls ------------------------------------------------------------------------
-// The Forge stores every value it gets, so a drag must not send every step of the way (#55): per
-// register the first value goes out at once, then at most one per WRITE_MS, always the newest. The last
-// value of a drag is sent in any case, at the latest WRITE_MS after it (or after the answer to the one
-// before). A value equal to the one just sent is left out.
-export const WRITE_MS = 120;
+// Per register one write is on its way at a time, then the newest value follows; the last value of a
+// drag is sent in any case. A value equal to the one just sent is left out.
+// The Forge stores what it gets, so most controls also wait WRITE_MS between two values (#55). Not the
+// level faders and the master: a level jumps to its new value, and at 120 ms the steps of a drag got
+// coarse (7 dB instead of 3 dB, 3 s over 40 dB, measured on a 96ELN). The Forge takes 40 to 80 ms per
+// value anyway; storing them less often is up to the firmware. The mixer glides by itself.
+const WRITE_MS = 120;
+const writeMs = (reg: string) => (/^(gain\.(in|out|spdif)|event)\./.test(reg) ? 0 : WRITE_MS);   // event: the master
 interface Slot {
   c: ForgeClient;
   /** newest value not sent yet */
@@ -875,7 +878,7 @@ interface Slot {
   sent?: string;
   /** requests without an answer yet */
   open: number;
-  /** runs until the next value may go out */
+  /** runs until the next value may go out (WRITE_MS) */
   timer?: ReturnType<typeof setTimeout>;
 }
 const slots = new Map<string, Slot>();   // registers with a write on its way or just sent
@@ -900,7 +903,7 @@ function sendNext(reg: string, s: Slot) {
   s.sent = text;
   s.open++;
   clearTimeout(s.timer);
-  s.timer = setTimeout(() => { s.timer = undefined; advance(reg, s); }, WRITE_MS);
+  s.timer = setTimeout(() => { s.timer = undefined; advance(reg, s); }, writeMs(reg));
   const failed = (msg: string) => {
     if (slots.get(reg) !== s) return;    // disconnected meanwhile
     app.error = msg;
