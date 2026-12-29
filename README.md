@@ -138,6 +138,11 @@ Zwei Funktionen nur in der Android-App (Details in [docs/android-camilladsp-gala
 
 Der ESP32 öffnet standardmäßig das WLAN `forge-dsp` (Passwort `forge-dsp-setup`, bitte in menuconfig ändern), die App liegt unter http://192.168.4.1/. Optional tritt er zusätzlich einem bestehenden WLAN bei.
 
+Die App-Partition der Brücke ist 1500 KB groß (früher 1 MB). Eine vorhandene Brücke braucht deshalb einmal auch die neue
+Partitionstabelle: `pio run -t upload` schreibt sie mit. Wer die Dateien einzeln mit esptool flasht, muss neben
+`firmware.bin` (0x10000) auch `partitions.bin` (0x8000) schreiben, sonst startet ein Image über 1 MB nicht. Ein Update
+über WLAN gibt es nicht. Die Größe steht in `esp32/platformio.ini`, die Auswahl in menuconfig wirkt hier nicht.
+
 ## Protokoll in Kürze
 
 ```
