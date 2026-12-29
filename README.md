@@ -141,9 +141,7 @@ Der ESP32 öffnet standardmäßig das WLAN `forge-dsp` (Passwort `forge-dsp-setu
 Die App-Partition der Brücke ist 1500 KB groß (früher 1 MB). Eine vorhandene Brücke braucht deshalb einmal auch die neue
 Partitionstabelle: `pio run -t upload` schreibt sie mit. Wer die Dateien einzeln mit esptool flasht, muss neben
 `firmware.bin` (0x10000) auch `partitions.bin` (0x8000) schreiben, sonst startet ein Image über 1 MB nicht. Ein Update
-über WLAN gibt es nicht. Liegt aus einem früheren Build noch `esp32/sdkconfig.esp32dev` (dort stehen die Werte aus
-menuconfig), gilt darin weiter die alte Größe: in `pio run -t menuconfig` unter *Partition Table* „Single factory app
-(large), no OTA“ wählen.
+über WLAN gibt es nicht. Die Größe steht in `esp32/platformio.ini`, die Auswahl in menuconfig wirkt hier nicht.
 
 ## Protokoll in Kürze
 
