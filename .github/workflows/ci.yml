@@ -1,8 +1,15 @@
+# Checks of every branch and pull request. #56: also the gate of a release, android.yml and desktop.yml
+# call this workflow for a tag v* and publish only when every job here has passed.
 name: ci
 
 on:
   push:
+    branches: ["**"]   # not for tags: there the release workflows call it
   pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   web:
@@ -38,6 +45,30 @@ jobs:
         with:
           name: web
           path: dist/
+
+  # unit tests of the Android app (android/app/src/test); without any the task has no source and passes
+  android:
+    needs: web
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4   # the build of the app takes the page from dist/
+        with:
+          name: web
+          path: dist
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+      - run: gradle -p android testDebugUnitTest
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: android-test-report
+          path: android/app/build/reports/tests/
 
   esp32:
     needs: web
