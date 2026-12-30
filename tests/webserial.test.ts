@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { openWebSerial } from "../src/lib/transport/webserial";
+import { grantedPort, openWebSerial } from "../src/lib/transport/webserial";
 
 /** a port like Chromium's: new streams on every open, the writer of a closed open is released */
 function fakePort() {
@@ -32,5 +32,21 @@ describe("Web Serial transport (released writer)", () => {
     const tr = await openWebSerial(38400, port);
     await tr.close();
     await expect(tr.write("x\r\n")).rejects.toThrow("USB port closed");
+  });
+});
+
+describe("only the USB chip of the Forge (gui#58)", () => {
+  const other = { getInfo: () => ({ usbVendorId: 0x1a86, usbProductId: 0x7523 }) }, forge = { getInfo: () => ({ usbVendorId: 0x10c4, usbProductId: 0xea60 }) };
+  const api = (ports: object[]) => { const asked: unknown[] = []; Object.defineProperty(navigator, "serial", { configurable: true, value: { getPorts: async () => ports,
+    requestPort: async (o: unknown) => { asked.push(o); throw new Error("No port selected"); } } }); return asked; };
+  it("asks for it and takes no other port", async () => {
+    const asked = api([other]);
+    expect(await grantedPort()).toBeNull();
+    await expect(openWebSerial()).rejects.toThrow("No port");
+    expect(asked).toEqual([{ filters: [{ usbVendorId: 0x10c4, usbProductId: 0xea60 }] }]);
+    api([other, forge]);
+    expect(await grantedPort()).toBe(forge);
+    api([forge, { ...forge }]);
+    expect(await grantedPort()).toBeNull();          // two Forge: the user chooses
   });
 });

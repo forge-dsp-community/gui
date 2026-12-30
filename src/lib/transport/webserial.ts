@@ -8,30 +8,30 @@ interface SerialPortLike {
   writable: WritableStream<Uint8Array> | null;
   getInfo?(): { usbVendorId?: number; usbProductId?: number };
 }
-interface SerialLike { requestPort(): Promise<SerialPortLike>; getPorts?(): Promise<SerialPortLike[]> }
+interface SerialLike { requestPort(o?: { filters: { usbVendorId: number; usbProductId: number }[] }): Promise<SerialPortLike>; getPorts?(): Promise<SerialPortLike[]> }
 const serialApi = () => (navigator as unknown as { serial: SerialLike }).serial;
 
-/** USB ids of the port used last: after a power cycle the Forge comes back as a new port object */
-let lastIds: { usbVendorId?: number; usbProductId?: number } | null = null;
+/** the USB chip of the Forge (CP2102, as in the Android app); other serial adapters are not offered */
+const FORGE = { usbVendorId: 0x10c4, usbProductId: 0xea60 };
 
 export const webSerialAvailable = () => typeof navigator !== "undefined" && "serial" in navigator;
 
 /**
  * A port the browser already allowed, as it reappears after the Forge was switched off and on
- * (the USB chip is powered by the Forge): same USB ids as last time. null while it is away.
+ * (the USB chip is powered by the Forge). null while it is away.
  */
 export async function grantedPort(): Promise<SerialPortLike | null> {
   const ports = (await serialApi().getPorts?.().catch(() => [])) ?? [];
   const same = ports.filter((p) => {
     const i = p.getInfo?.() ?? {};
-    return !lastIds || (i.usbVendorId === lastIds.usbVendorId && i.usbProductId === lastIds.usbProductId);
+    return i.usbVendorId === FORGE.usbVendorId && i.usbProductId === FORGE.usbProductId;
   });
   return same.length === 1 ? same[0] : null;
 }
 
 /** USB-COM of the Forge (CP2102): 38400 8N1 by default. Without a port the browser asks for one. */
 export async function openWebSerial(baudRate = 38400, chosen?: SerialPortLike): Promise<Transport> {
-  const port = chosen ?? (await serialApi().requestPort());
+  const port = chosen ?? (await serialApi().requestPort({ filters: [FORGE] }));
   const listeners: ((l: string) => void)[] = [];
   const split = new LineSplitter((l) => listeners.forEach((f) => f(l)));
   const queue = new ByteQueue();
@@ -41,7 +41,6 @@ export async function openWebSerial(baudRate = 38400, chosen?: SerialPortLike): 
   const closed: ((why: string) => void)[] = [];
   async function start(baud: number) {
     await port.open({ baudRate: baud, dataBits: 8, stopBits: 1, parity: "none" });
-    lastIds = port.getInfo?.() ?? null;
     reader = port.readable!.getReader();
     writer = port.writable!.getWriter();
     open = true;

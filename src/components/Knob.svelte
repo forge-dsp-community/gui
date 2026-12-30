@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { grab } from "../lib/grab";
   import { t } from "../lib/i18n/index.svelte";
   // Rotary control: drag up/down, wheel or arrow keys while focused, value editable below.
   let { value, min = 0, max = 100, step = 1, label, caption = "", unit = "", size = 56, disabled = false, display, parse, options, onchange }:
@@ -34,7 +35,7 @@
 
   let drag: { y: number; start: number } | null = null;
   function down(e: PointerEvent) {
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    grab(e);
     drag = { y: e.clientY, start: value };
   }
   function move(e: PointerEvent) {

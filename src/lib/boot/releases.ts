@@ -108,6 +108,7 @@ export async function fetchAsset(rel: Release, a: ReleaseAsset, base = RELEASE_B
     bytes = new Uint8Array(await r.arrayBuffer());
   }
   const sha = await sha256Hex(bytes);
-  if (bytes.length !== a.size || (a.sha256 && sha !== a.sha256)) throw new Error(`${a.file}: ${t("firmware.checksumDoesNotMatch")}`);
+  if (!a.sha256) throw new Error(`${a.file}: ${t("firmware.checksumMissing")}`);
+  if (bytes.length !== a.size || sha !== a.sha256) throw new Error(`${a.file}: ${t("firmware.checksumDoesNotMatch")}`);
   return new TextDecoder().decode(bytes);
 }

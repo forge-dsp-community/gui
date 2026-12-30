@@ -12,11 +12,12 @@ import { openSim, simFlavours } from "./transport/sim";
 import { openWebSocket } from "./transport/websocket";
 import { t } from "./i18n/index.svelte";
 import { history, historyAttach, historyReset, historyTouch, redo, undo, type HistoryIo } from "./history.svelte";
-import { applyAnswer, emptyState, inputDefaultName, inputShortName, isPort, parseKeyInfo, masterOf, browserCache, readDevice, readDeviceCached, STATUS_REGS, type DeviceState, type ReadProgress,
+import { applyAnswer, emptyState, inputDefaultName, inputShortName, isPort, parseKeyInfo, masterOf, browserCache, readDevice, readGaps, readRegister, readDeviceCached, STATUS_REGS, type DeviceState, type ReadProgress,
   type SdLink, modcWrites, type Modc } from "./device";
 import { DemoTransport, demoPreset, demoState } from "./device/demo";
-import { stateToEntries, toCfg, type Entry } from "./device/tuning";
+import { restoreOrder, stateToEntries, toCfg, type Entry } from "./device/tuning";
 import { saveFile } from "./saveFile";
+import { holdPreset, holdState, keepHold, keptHold, type Hold } from "./device/hold";
 
 /** in the bootloader (#17): the flash and EEPROM are read once on connecting (backup and identification) */
 export interface BootState {
@@ -57,7 +58,31 @@ export const app = $state({
   /** the devices of the RS485 chain (#15): 1 = the one at this port; and the one shown */
   chain: [] as { n: number; model: string }[],
   target: 1,
+  /** the Forge was left silent: a comparison or a tuning file did not get to its end (gui#57) */
+  silent: null as Hold | null,
 });
+
+/**
+ * Takes the port for something else: no status reads, and the values of the controls wait (sendNext).
+ * May be nested; the port is free again when every holder has let go. Returns the release, which may be
+ * called more than once. restarts: the Forge restarts meanwhile and the holder copes with a port that
+ * drops out (#41); otherwise a lost connection ends it.
+ */
+let holds = 0, restarts = 0;
+export function holdPort(o: { restarts?: boolean } = {}): () => void {
+  holds++;
+  if (o.restarts) restarts++;
+  app.exclusive = true;
+  let mine = true;
+  return () => {
+    if (!mine) return;
+    mine = false;
+    if (o.restarts) restarts--;
+    if (--holds > 0) return;
+    app.exclusive = false;
+    for (const [reg, s] of [...slots]) advance(reg, s);   // what was moved meanwhile
+  };
+}
 
 let transport: Transport | null = null;
 let client: ForgeClient | null = null;
@@ -97,7 +122,7 @@ async function connectionLost(why: string) {
   // #41: a firmware update resets the Forge into its bootloader; the USB adapter may drop out for a
   // moment (Android: the service opens it again by itself). The update handles that and reports its
   // own errors; disconnecting here broke it and started the reading of a Forge in its bootloader.
-  if (app.exclusive || app.bootloader) {
+  if (restarts > 0 || app.bootloader) {
     app.log.push({ dir: "rx", text: `(connection dropped during the update: ${why})` });
     return;
   }
@@ -140,7 +165,14 @@ export async function findSim() {
   sim.flavour = sim.flavours.includes(sim.flavour) ? sim.flavour : (sim.flavours.find((f) => f === "V40-96ELN") ?? sim.flavours[0] ?? "");
 }
 
+/** counts connects and disconnects: what is still running for an earlier one stops (gui#57) */
+let session = 0;
+class Outdated extends Error {}
+
 export async function connect(kind: "usb" | "esp" | "demo" | "sim") {
+  if (app.status !== "offline") return;   // a second click while it connects
+  const my = ++session;
+  const still = () => { if (my !== session) throw new Outdated(); };
   app.error = "";
   lastKind = kind;
   app.status = "connecting";
@@ -151,11 +183,13 @@ export async function connect(kind: "usb" | "esp" | "demo" | "sim") {
       app.demo = true;
     } else {
       const tr = kind === "usb" ? await openUsb() : kind === "sim" ? await openSim(sim.flavour) : await openWebSocket();
+      if (my !== session) { await tr.close().catch(() => undefined); return; }
       attach(tr);
       app.demo = false;
       if (kind === "usb") {
         // the bootloader instead of a firmware: still talking to it from before, or waiting at its start
         let bl = await findBootloader(tr, 0);
+        still();
         if (!bl) {
           await tr.write("\r\n");                       // end what the probe left in the line buffer
           // still at the fast rate of a page that was closed or reloaded (the Forge falls back to
@@ -163,24 +197,31 @@ export async function connect(kind: "usb" | "esp" | "demo" | "sim") {
           if (!(await firmwareAnswers(1)) && !(await atFastRate(tr))) bl = await findBootloader(tr, 3000);
           if (!bl && !(await firmwareAnswers())) throw new Error(t("app.noForgeAnswers"));
         }
+        still();
         if (bl) {
           await bootloaderMode(bl);
           return;
         }
         await usbFast();
+        still();
       }
       app.status = "reading";
-      app.device = await readAll();
+      const d = await readAll();
+      still();
+      app.device = d;
       await ensureIdentity();
       await readMaster();
+      still();
       app.progress = null;
       if (!app.device.identity.keyInfo && !app.device.identity.firmware) throw new Error(t("app.noForgeAnswers"));
     }
     loadInNames();
     app.status = "online";
+    findSilent();
     historyReset(app.device);
     if (!isAndroid()) await findChain();   // the app (#29): one Forge at the head unit, no device switch
   } catch (e) {
+    if (e instanceof Outdated || my !== session) return;   // disconnected meanwhile, which has cleaned up
     app.error = explain(e);
     await disconnect();
   }
@@ -188,15 +229,28 @@ export async function connect(kind: "usb" | "esp" | "demo" | "sim") {
 
 /** the whole device with the reading screen; stored settings that have not changed since the last visit come
  * from this browser (gui#81). fresh: all of it from the device. The simulator is fast and forgetful: always read. */
-function readAll(fresh = false): Promise<DeviceState> {
-  const progress = (p: ReadProgress) => { app.progress = p; };
-  if (lastKind === "sim") return readDevice(client!, progress);
-  return readDeviceCached(client!, browserCache, `${__APP_VERSION__} ${__APP_COMMIT__}`, progress, fresh);
+async function readAll(fresh = false): Promise<DeviceState> {
+  const c = client!;
+  const progress = (p: ReadProgress) => { if (client === c) app.progress = p; };
+  const d = lastKind === "sim" ? await readDevice(c, progress)
+    : await readDeviceCached(c, browserCache, `${__APP_VERSION__} ${__APP_COMMIT__}`, progress, fresh);
+  // the lists the pages work with, once more when something is missing; then say so (gui#57)
+  for (const reg of readGaps(d)) for (const a of await c.get(reg).catch(() => [])) applyAnswer(d, a);
+  const gaps = readGaps(d);
+  if (gaps.length && client === c && d.identity.keyInfo) app.error = t("app.readIncomplete", { list: gaps.join(", ") });
+  return d;
 }
 
-export async function disconnect() {
+let closing: Promise<void> | null = null;
+export function disconnect(): Promise<void> {
+  return (closing ??= close().finally(() => { closing = null; }));
+}
+async function close() {
+  session++;
   flushWrites();
-  while (app.writing > 0) await sleep(20);   // the end of a drag still reaches the Forge
+  while (app.writing > 0 && holds === 0) await sleep(20);   // the end of a drag still reaches the Forge
+  dropWrites();
+  presetWait?.();   // no event will come any more
   await usbSlow().catch(() => undefined);   // the original GUI finds it at 38400 at once
   await transport?.close().catch(() => undefined);
   transport = null;
@@ -214,20 +268,20 @@ export async function disconnect() {
 /** everything read again without the reading screen (the page stays, e.g. after a preset change) */
 /** a preset comparison loads another preset and back: the undo steps stay valid */
 let keepHistory = false;
-async function reloadQuiet() {
+export async function reloadQuiet() {
   const c = client;
   if (!c || app.demo) return;
-  const ex = app.exclusive;
-  app.exclusive = true;   // no status reads in between
+  const release = holdPort();   // no status reads in between
   try {
     const d = await readDevice(c);
     if (client !== c) return;
+    dropHeld();
     app.device = d;
     await readMaster();
     loadInNames();
     if (!keepHistory) historyReset(app.device);
   } finally {
-    app.exclusive = ex;
+    release();
   }
 }
 
@@ -253,14 +307,19 @@ async function ensureIdentity() {
 export async function reload() { await readAgain(true); }
 async function readAgain(fresh: boolean) {
   if (!client || app.demo) return;
+  const c = client;
   flushWrites();
   app.bootloader = null;   // a firmware runs again (after an update)
   app.status = "reading";
-  app.device = await readAll(fresh);
+  const d = await readAll(fresh);
+  if (client !== c) return;
+  dropHeld();
+  app.device = d;
   await ensureIdentity();
   await readMaster();
   app.progress = null;
   app.status = "online";
+  findSilent();
   historyReset(app.device);
 }
 
@@ -276,7 +335,8 @@ function presetLoaded() {
 /** load preset n (0-based): no status reads meanwhile (the Forge does not answer while loading) */
 export async function loadPreset(n: number): Promise<string> {
   if (!client) return t("common.notConnected");
-  app.exclusive = true;
+  flushWrites();   // the end of a drag still belongs to the preset before
+  const release = holdPort();
   try {
     let fallback: ReturnType<typeof setTimeout> | undefined;
     const done = new Promise<void>((r) => { presetWait = r; fallback = setTimeout(r, 30000); })   // older firmware: no event
@@ -285,12 +345,13 @@ export async function loadPreset(n: number): Promise<string> {
     if (err) return err;
     app.device.preset.loaded = n;   // the demo reads nothing back; on a device the read below confirms it
     if (!app.demo) await done;
+    presetWait = null;
+    if (!app.demo) await reloadQuiet();   // still held: a value moved meanwhile was meant for the preset before
+    return "";
   } finally {
     presetWait = null;
-    app.exclusive = false;
+    release();
   }
-  if (!app.demo) await reloadQuiet();
-  return "";
 }
 
 /**
@@ -302,15 +363,94 @@ export async function comparePreset(n: number): Promise<{ a: Entry[]; b: Entry[]
   const a = stateToEntries(app.device), was = app.device.preset.loaded;
   if (app.demo) return { a, b: stateToEntries(demoPreset(n)), err: "", back: false };
   if (was === null || was === n) return { a, b: a, err: "", back: false };
+  if (app.silent) return { a, b: [], err: t("app.silentFirst"), back: false };   // it would end with sound
   keepHistory = true;
+  const release = holdPort();
+  await silence({ what: "compare", preset: was, other: n });   // the other preset is read, not heard (gui#57)
   try {
     let err = await loadPreset(n).catch((e) => explain(e));
     if (err) return { a, b: [], err, back: false };
     const b = stateToEntries(app.device);
     err = await loadPreset(was).catch((e) => explain(e));
+    if (err) err = await loadPreset(was).catch((e) => explain(e));   // once more: the wrong preset must not stay
     return { a, b, err, back: !!err };
   } finally {
     keepHistory = false;
+    await soundOn();
+    release();
+  }
+}
+
+/**
+ * All outputs silent during a series of changes, on top of the mutes of the preset and across preset
+ * changes: system.cfg.change=on, as the original GUI does. The Forge stays silent when the connection is lost
+ * meanwhile (a restart ends it, the firmware by itself only after about half an hour), so it is remembered.
+ */
+async function silence(h: Omit<Hold, "key" | "at">) {
+  keepHold({ ...h, key: app.device.identity.keyInfo ?? "", at: Date.now() });
+  await writeRaw("system.cfg.change", "on");
+}
+/** the end of silence(): sound again after about a second. Not reached: app.silent says so on every page */
+async function soundOn(): Promise<string> {
+  const err = (await writeRaw("system.cfg.change", "off")) && (await writeRaw("system.cfg.change", "off"));
+  app.silent = err ? keptHold() : null;
+  if (!err) keepHold(null);
+  return err;
+}
+/** after reading a device: did this browser leave it silent? */
+function findSilent() {
+  const h = app.demo ? null : keptHold(), s = h && holdState(h, app.device);
+  app.silent = s === "here" ? h : null;
+  if (s === "over") keepHold(null);
+}
+/** the button of the message: back to the preset of before, then sound */
+export async function endSilence(): Promise<void> {
+  const h = app.silent;
+  if (!h || app.status !== "online" || app.exclusive) return;
+  const release = holdPort();
+  try {
+    const n = holdPreset(h, app.device.preset.loaded);
+    if (n !== null) {
+      await writeRaw("system.cfg.change", "on");   // it may have run out meanwhile
+      const err = await loadPreset(n).catch((e) => explain(e));
+      if (err) { app.error = t("presets.loadRefusedErr", { err }); return; }
+    }
+    const err = await soundOn();
+    if (err) app.error = err;
+  } finally {
+    release();
+  }
+}
+/** the message is closed without doing anything */
+export function forgetSilence() { keepHold(null); app.silent = null; }
+
+/**
+ * Writes the entries of a tuning file (gui#57): silent meanwhile, filters before levels and mutes last
+ * (restoreOrder), what was refused once more at the end. If something still fails, the outputs are muted
+ * instead of getting the mutes of the file: a speaker could be without its crossover. Reads everything
+ * again. bad: entries not written; muted: the outputs were muted for that.
+ */
+export async function restoreTuning(todo: Entry[], step: (done: number) => void): Promise<{ bad: number; muted: boolean }> {
+  if (!client) throw new Error(t("common.notConnected"));
+  flushWrites();
+  const release = holdPort();
+  try {
+    await silence({ what: "restore" });
+    const [mutes, values] = [todo.filter(([r]) => r.startsWith("mute.")), restoreOrder(todo.filter(([r]) => !r.startsWith("mute.")))];
+    let failed: Entry[] = [], done = 0;
+    for (const e of values) { if (await writeRaw(...e)) failed.push(e); step(++done); }
+    const again = failed;
+    failed = [];
+    for (const e of again) if (await writeRaw(...e)) failed.push(e);
+    let bad = failed.length;
+    const muted = bad > 0;
+    if (muted) for (let ch = 1; ch <= app.device.mute.length; ch++) await writeRaw(`mute.out.${ch}`, "1");
+    else for (const e of mutes) { if ((await writeRaw(...e)) && (await writeRaw(...e))) bad++; step(++done); }
+    return { bad, muted };
+  } finally {
+    await soundOn();
+    release();
+    await reloadQuiet().catch((e) => { app.error = explain(e); });   // the page stays, and with it the result
   }
 }
 
@@ -477,7 +617,7 @@ export async function findChain() {
   const c = client;
   if (!c) return;
   const found = [{ n: 1, model: app.device.identity.model }];
-  app.exclusive = true;
+  const release = holdPort();
   try {
     for (let n = 2; n <= CHAIN_MAX; n++) {
       const target = n as 2 | 3 | 4 | 5 | 6;
@@ -487,8 +627,9 @@ export async function findChain() {
       found.push({ n, model: parseKeyInfo(String(key?.value ?? "")).model });
     }
   } finally {
-    app.exclusive = false;
+    release();
   }
+  if (client !== c) return;
   app.chain = found.length > 1 ? found : [];
 }
 /** show another device of the chain: everything is read from it */
@@ -563,7 +704,7 @@ async function bootloaderMode(bl: Bootloader) {
   void readBoot(bl, app.bootloader, total);   // in the background, the page shows the progress
 }
 async function readBoot(bl: Bootloader, b: BootState, total: number) {
-  app.exclusive = true;
+  const release = holdPort({ restarts: true });
   try {
     const flash = await bl.readFlash(0, APP_SIZE, (d) => (b.read = { done: d, total }));
     const eeprom = await bl.readEeprom(0, EEPROM_SIZE, (d) => (b.read = { done: APP_SIZE + d, total }));
@@ -577,7 +718,7 @@ async function readBoot(bl: Bootloader, b: BootState, total: number) {
     b.error = explain(e);
     b.read = null;
   } finally {
-    app.exclusive = false;
+    release();
   }
 }
 /** resolves when the read-out of the bootloader mode is finished (at once outside it) */
@@ -634,7 +775,7 @@ export async function waitForBootloader(ctl: { signal: AbortSignal; onState(s: B
   port?: () => Promise<Transport | null> }): Promise<boolean> {
   lastIdentity = { keyInfo: app.device.identity.keyInfo, model: app.device.identity.model, pcb: app.device.identity.pcb };
   app.bootWait = true;
-  app.exclusive = true;
+  const release = holdPort({ restarts: true });
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   try {
     await transport?.close().catch(() => undefined);
@@ -664,7 +805,7 @@ export async function waitForBootloader(ctl: { signal: AbortSignal; onState(s: B
     return false;
   } finally {
     app.bootWait = false;
-    app.exclusive = false;
+    release();
     if (!app.bootloader) await disconnect();
   }
 }
@@ -736,7 +877,8 @@ export async function setPoolLengths(core: number, lengths: number[], step: (tex
     return "";
   }
   if (!client) return t("common.notConnected");
-  app.exclusive = true;
+  flushWrites();
+  const release = holdPort({ restarts: true });
   try {
     step(t("app.deviceReallocatesBiquads"));
     const err = await writeOnce(`system.biquads.${core}`, lengths);
@@ -758,7 +900,7 @@ export async function setPoolLengths(core: number, lengths: number[], step: (tex
     await reload();
     return "";
   } finally {
-    app.exclusive = false;
+    release();
   }
 }
 
@@ -829,13 +971,13 @@ export async function withSd<T>(fn: (l: SdLink) => Promise<T>): Promise<T> {
     },
   };
   flushWrites();
-  app.exclusive = true;
+  const release = holdPort();
   sdBusy = true;
   try {
     return await fn(link);
   } finally {
     sdBusy = false;
-    app.exclusive = false;
+    release();
   }
 }
 
@@ -890,6 +1032,8 @@ interface Slot {
   sent?: string;
   /** requests without an answer yet */
   open: number;
+  /** the last value did not arrive: read back what the device has */
+  failed?: boolean;
   /** runs until the next value may go out (WRITE_MS) */
   timer?: ReturnType<typeof setTimeout>;
 }
@@ -907,19 +1051,20 @@ export function write(reg: string, value: Value) {
   const s: Slot = { c: client, next: value, open: 0 };
   slots.set(reg, s);
   app.writing++;
-  sendNext(reg, s);
+  if (holds === 0) sendNext(reg, s);   // else when the port is free again (holdPort)
 }
 function sendNext(reg: string, s: Slot) {
   const v = s.next!, text = JSON.stringify(v);
   s.next = undefined;
   s.sent = text;
+  s.failed = false;
   s.open++;
   clearTimeout(s.timer);
   s.timer = setTimeout(() => { s.timer = undefined; advance(reg, s); }, writeMs(reg));
   const failed = (msg: string) => {
     if (slots.get(reg) !== s) return;    // disconnected meanwhile
     app.error = msg;
-    if (s.sent === text) s.sent = undefined;   // the same value may be tried again
+    if (s.sent === text || s.sent === undefined) { s.sent = undefined; s.failed = true; }   // the same value may be tried again
   };
   s.c.set(reg, v, { checksum: true })
     .then((r) => { const bad = r.find((a) => a.kind === "error"); if (bad) failed(deviceError(bad)); }, (e) => failed(explain(e)))
@@ -928,15 +1073,32 @@ function sendNext(reg: string, s: Slot) {
 /** the next value once the time is over and the answer is there; the slot ends when nothing is left */
 function advance(reg: string, s: Slot) {
   if (slots.get(reg) !== s || s.timer !== undefined || s.open > 0) return;
+  if (s.next !== undefined && holds > 0) return;
   if (s.next !== undefined && JSON.stringify(s.next) !== s.sent) return sendNext(reg, s);
   slots.delete(reg);
   app.writing--;
+  if (s.failed) void readBack(reg, s.c);
+}
+/** a write failed (gui#57): the control shows again what the device has, not what was tried */
+async function readBack(reg: string, c: ForgeClient) {
+  if (app.demo) return;
+  const r = await c.get(readRegister(reg)).catch(() => []);
+  if (client !== c) return;
+  // only this value: others may be moving right now; a new value for it wins
+  const own = reg.replace(/\.calc$/, "");
+  for (const a of r) if (!slots.has(reg) && (a.register === own || !readRegister(reg).includes("*"))) applyAnswer(app.device, a);
+  historyTouch();
+}
+/** the state was read again: values that waited for the port belong to the one before */
+function dropHeld() {
+  for (const [reg, s] of [...slots]) { s.next = undefined; advance(reg, s); }
 }
 /**
  * Sends the values still held back now, ahead of whatever is requested next: a preset change, another
  * device of the chain or a backup must not overtake the end of a drag.
  */
 function flushWrites() {
+  if (holds > 0) return;   // the port is taken: they wait
   for (const [reg, s] of slots) {
     if (s.next !== undefined && JSON.stringify(s.next) !== s.sent) sendNext(reg, s);
     s.next = undefined;

@@ -3,7 +3,7 @@
   // calibrations (main clock fine tune, supply calibration, VCC calibration) and the identity. As a
   // second safety net the calibrations are shown and offered as a file before, and compared after.
   import { t } from "../lib/i18n/index.svelte";
-  import { app, query, recoverRate, reload, writeOnce } from "../lib/app.svelte";
+  import { app, query, recoverRate, reload, writeOnce, holdPort } from "../lib/app.svelte";
   import { exportState } from "../lib/device";
   import { saveFile } from "../lib/saveFile";
   import { androidKeepScreenOn } from "../lib/android";
@@ -48,7 +48,7 @@
   async function run() {
     if (!confirm(t("factory.confirmFinal"))) return;
     fr.phase = "running"; fr.err = ""; fr.waited = 0;
-    app.exclusive = true;
+    const release = holdPort({ restarts: true });
     androidKeepScreenOn(true);
     try {
       // a slow line answers late (seen in the Android VM after 1.5 s): wait longer; without an answer
@@ -58,7 +58,7 @@
       // the Forge resets, erases and resets again (about 90 s); it answers again when through, at
       // 38400 Bd after its restart: the port is not exclusive meanwhile and the rate is checked each
       // round (the Android service may have switched to the fast rate between the two restarts)
-      app.exclusive = false;
+      release();
       const t0 = Date.now();
       let up = false;
       while (!up && Date.now() - t0 < 300000) {
@@ -76,13 +76,12 @@
         }
       }
       if (!up) { fr.err = t("factory.noAnswer"); fr.phase = "confirm"; return; }
-      app.exclusive = false;
       await reload();
       if (app.device.identity.port === null) await reload();   // a restart came in between: once more
       fr.after = await readCal();
       fr.phase = "done";
     } finally {
-      app.exclusive = false;
+      release();
       androidKeepScreenOn(false);
     }
   }

@@ -47,8 +47,10 @@ export function cacheKey(s: DeviceState): string | null {
   return s.identity.port !== null && s.identity.keyInfo ? `${s.identity.keyInfo}|${s.identity.port}` : null;
 }
 
-/** what a complete read must contain, measured against what the device says about itself; [] = complete */
+/** the registers whose answer is not what a complete read must contain, measured against what the device says
+ * about itself; [] = complete. Checked with the port firmware; the original answers some lists differently. */
 export function readGaps(s: DeviceState): string[] {
+  if (s.identity.port === null) return s.gain.out.length ? [] : ["gain.out"];
   const gaps: string[] = [], i = s.identity, outs = i.outPairs * 2;
   const need = (reg: string, ok: boolean) => { if (!ok) gaps.push(reg); };
   need("system.key.info", !!i.keyInfo);
@@ -58,12 +60,12 @@ export function readGaps(s: DeviceState): string[] {
   need("phase.out", s.phase.length === s.gain.out.length);
   need("gain.in", s.gain.in.length > 0);
   need("delay", s.delay.out.length > 0);
-  need("modc", !!s.modc[i.modcBlocks]);   // empty blocks are not listed; the last one is fixed and always there
+  need("modc.*", !!s.modc[i.modcBlocks]);   // empty blocks are not listed; the last one is fixed and always there
   // the four positions have the same places
   const places = [1, 2, 3, 4].map((p) => Object.values(s.mixer.values[p] ?? {}).reduce((a, r) => a + Object.keys(r).length, 0));
-  need("mixer", places[0] > 0 && places.every((n) => n === places[0]));
+  need("mixer.*", places[0] > 0 && places.every((n) => n === places[0]));
   const chans = Object.keys(s.biquads).length;
-  need("biquad", chans > 0 && (s.pools ?? []).every((c) => Object.keys(s.biquads[c.ch] ?? {}).length >= c.len));
+  need("biquad.*", chans > 0 && (s.pools ?? []).every((c) => Object.keys(s.biquads[c.ch] ?? {}).length >= c.len));
   return gaps;
 }
 

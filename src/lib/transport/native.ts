@@ -6,10 +6,11 @@ import { ByteQueue, LineSplitter, type Transport } from "./types";
 export interface PortInfo { name: string; vid: number | null; pid: number | null; product: string | null }
 
 export const CP210X = 0x10c4;  // USB-UART of the Forge
+const CP2102_PID = 0xea60;
 
 /** the port to open without asking: the only CP2102 (the Forge's USB chip) */
 export function autoPort(ports: PortInfo[]): PortInfo | null {
-  const forge = ports.filter((p) => p.vid === CP210X);
+  const forge = ports.filter((p) => p.vid === CP210X && p.pid === CP2102_PID);
   return forge.length === 1 ? forge[0] : null;
 }
 
