@@ -14,8 +14,8 @@ config FORGE_AP_SSID
     string "Access point SSID"
     default "forge-dsp"
 config FORGE_AP_PASSWORD
-    string "Access point password (8+ characters, change it)"
-    default "forge-dsp-setup"
+    string "Access point password (8 to 63 characters, empty: random, shown on the serial console)"
+    default ""
 
 config FORGE_STA_SSID
     string "Join this WLAN as well (empty: access point only)"
