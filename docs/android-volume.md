@@ -95,6 +95,33 @@ Found in the device log and the sources, fixed in the app (branch `fix/volume-mo
   silent), and counted unconfirmed master writes as done. It now keeps the known block, takes only
   confirmed writes and logs both (`ForgeVol`).
 
+## Steps, range and limits of the volume modes
+
+- **Every detent is heard** (#61): a master value goes out every 40 ms without waiting for the confirmation
+  of the one before (at most three on their way). The confirmation only updates the display; if the last
+  value gets none, it goes out once more. A poll answered in between does not pull the index back.
+- **After a change in the GUI, Absolute and Mirror step from the master** (#76), not from Android's old
+  index: as many steps as the index moved, at least one in its direction, never beyond the new index. The
+  index follows once the fader rests for 400 ms; in Mirror only downwards, since Android attenuates there too.
+- **Range**: 25 dB for new installations (#73; was 60 dB, lowest of 30 steps at -58 dB). A stored setting
+  keeps its range, so an update changes no level. Another range in Absolute moves the index, not the master.
+- **Way up**: a jump of more than 6 dB goes in steps of 3 dB (75 dB/s), e.g. when an app sets the Android
+  volume to its maximum. The setting `maxDb` (0 = none, the default) limits the volume modes, not the GUI (#57).
+- After `preset.loaded`, `system.boot` or a `system.uptime` that runs backwards the service reads the volume
+  block and the master again (#57).
+
+## Head units that serve the Forge themselves
+
+For an app without the permission of the ROM's host service (#64):
+
+- **The ROM sets the master** (#60): `Settings.System` key `avant4_forge_volume_state` is there and neither
+  `off` nor `app`. The app's volume mode goes to `OFF`. Choosing a mode shows a warning; the same mode chosen
+  again within a minute switches it on all the same (setting `forceVolume`, until the mode is `OFF` again).
+- **The ROM holds the port** (#63): the provider `com.avin.avant4.car.forge` exists, or the ROM sets the master.
+  Plugging in and boot then start nothing. Opening the GUI takes the port, 10 s after it is closed the port goes
+  back. The app keeps it only for what the user switched on there: a volume mode or the GALA speed from GPS.
+- While the app holds the port the ROM can set the master by intent, see [android-level-intent.md](android-level-intent.md).
+
 ## Other observations
 
 - Volume keys without playback: the first press only opens the volume panel; with the panel open

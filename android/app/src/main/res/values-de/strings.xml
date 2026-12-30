@@ -13,4 +13,6 @@
     <string name="perm_level_desc">Den Pegel eines Ziels des Forge DSP (z. B. Subwoofer) schrittweise ändern, etwa mit einem Drehregler des Headunits.</string>
     <string name="level_overlay">Sub %1$s dB</string>
     <string name="level_overlay_max">Sub %1$s dB (max.)</string>
+    <string name="abs_level_by_rom">den vollen Pegel stellt hier das System ein, die App kann das nicht prüfen; bleibt es bei voller Lautstärke leise, dämpft Android zusätzlich</string>
+    <string name="rom_volume_warning">Das System des Headunits stellt den Forge-Master schon selbst. Dann schreiben zwei Regler darauf. Den Modus noch einmal wählen, um ihn trotzdem einzuschalten.</string>
 </resources>

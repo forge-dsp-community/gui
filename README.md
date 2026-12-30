@@ -92,7 +92,7 @@ lauter: der Master übernimmt die bisherige Android-Dämpfung. Das ROM legt daf�
 `android/rom/privapp-permissions-forgedsp.xml` (Berechtigungen) und `android/rom/sysconfig-forgedsp.xml` (Freigabe der
 System-API) neben die APK. Andere Apps senden mit der Berechtigung
 `io.github.psych0d0g.forgedsp.permission.CONTROL` Zeilen per Broadcast `io.github.psych0d0g.forgedsp.action.SEND`
-(Extra `line`, optional `id`, Paket `io.github.psych0d0g.forgedsp`) und bekommen `…action.ANSWER` (Extras `id`,
+(Extra `line`, optional `id`, Paket `io.github.psych0d0g.forgedsp`) (`set` auf `system.*` und `preset.*` nur für `system.kmh` und `preset.select`) und bekommen `…action.ANSWER` (Extras `id`,
 `lines`, ggf. `error`) und die Ereignisse des Forge als `…action.EVENT` (Extra `line`).
 Externe Regler (#50, Details in [docs/android-level-intent.md](docs/android-level-intent.md)): eine System-App
 (z. B. die Fahrzeug-App für einen zweiten Drehregler) ändert den Pegel des Ziels „sub“ (Vorgabe Ausgänge 7 + 8,

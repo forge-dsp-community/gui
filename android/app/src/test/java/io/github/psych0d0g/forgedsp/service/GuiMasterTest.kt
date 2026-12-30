@@ -75,8 +75,10 @@ class GuiMasterTest {
 
     @Test fun confirmationsInTheOrderOfTheWrites() {
         var t = 0L
-        val w = EventWrites { t }
+        val w = SetWrites<Any> { t }
         val ok = Line.parse("*.1 event.65.value ok")!!
+        // the value a confirmation gives the master if the line was not the service's own
+        fun SetWrites<Any>.confirmed(l: Line) = answered(l)?.takeIf { !it.own && l.device == 1 }?.value
         w.sent("set.1 event.65.value=120\r\n", own = false)
         w.sent("set.1 event.65.value=122\r\n", own = true)
         w.sent("set.1 event.65.value=100\r\nset.2 event.65.value=255\r\n", own = false)
@@ -87,7 +89,7 @@ class GuiMasterTest {
         assertNull(w.confirmed(ok))
         // an answer that never came: the next confirmation is not taken for it
         w.sent("set.1 event.65.value=250\r\n", own = false)
-        t = EventWrites.KEEP_MS + 1
+        t = SetWrites.KEEP_MS + 1
         w.sent("set.1 event.65.value=80\r\n", own = false)
         assertEquals(80, w.confirmed(ok))
     }

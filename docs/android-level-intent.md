@@ -31,6 +31,12 @@ context.sendBroadcast(
 )
 ```
 
+### Master
+
+For a ROM that couples the Android volume to the master while the app holds the port (#60): `target` =
+`"master"` and `value` (Int, 0..255: 0 = muted, 255 = 0 dB, 0.5 dB per step), an absolute value. Ignored while a
+volume mode of the app is on.
+
 Intents are dropped (and logged) when the service of the app is not running, no Forge is connected,
 a firmware update is running, the target is unknown or the step is missing or 0.
 

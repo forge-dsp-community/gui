@@ -44,6 +44,8 @@
         <intent>
             <action android:name="com.avin.avant4.car.action.FORGE_HOST" />
         </intent>
+        <!-- #63: the ROM's own Forge service, seen by its provider -->
+        <provider android:authorities="com.avin.avant4.car.forge" />
     </queries>
 
     <!-- external level controls (#50): the car app of the head unit (a privileged system app) or an app
