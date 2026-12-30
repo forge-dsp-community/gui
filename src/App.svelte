@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { holdPreset } from "./lib/device/hold";
-  import { app, connect, disconnect, endSilence, forgetSilence, history, muteAll, redoChange, saveTuningFile, selectDevice, toggleOut, undoChange, findSim, portChoice, sim, refreshPorts, reload, usbAvailable, type PageId } from "./lib/app.svelte";
+  import { app, connect, disconnect, endSilence, forgetSilence, history, muteAll, redoChange, saveTuningFile, selectDevice, toggleOut, undoChange, findSim, portChoice, sim, refreshPorts, reloadAll, silentDevice, usbAvailable, type PageId } from "./lib/app.svelte";
   import PortPicker from "./components/PortPicker.svelte";
   import Shortcuts from "./components/Shortcuts.svelte";
   import { inField, pageKeys, shortcuts } from "./lib/keys.svelte";
@@ -104,7 +104,7 @@
       if (e.altKey) return;
       if (k === "z" && !e.shiftKey && ready) { e.preventDefault(); undoChange(); }
       else if ((k === "y" || (k === "z" && e.shiftKey)) && ready) { e.preventDefault(); redoChange(); }
-      else if (e.shiftKey && k === "l" && ready && !app.demo) { e.preventDefault(); reload(); }
+      else if (e.shiftKey && k === "l" && ready && !app.demo) { e.preventDefault(); reloadAll(); }
       else if (e.shiftKey && k === "s" && ready) { e.preventDefault(); saveTuningFile(); }
       else if (e.shiftKey && k === "d" && app.status === "offline" && usbAvailable()) { e.preventDefault(); connect("usb"); }
       else if (!e.shiftKey && /^[1-9]$/.test(e.key) && PAGES[Number(e.key) - 1] && (ready || PAGES[Number(e.key) - 1] === "console")) {
@@ -162,7 +162,7 @@
           : app.status === "offline" ? t("common.notConnected") : t("app.connecting")}</span></div>
     </div>
     {#if app.chain.length > 1 && !isAndroid()}
-      <select class="chainsel" aria-label={t("app.chainDevice")} value={app.target} disabled={app.status !== "online"}
+      <select class="chainsel" aria-label={t("app.chainDevice")} value={app.target} disabled={app.status !== "online" || app.exclusive}
         onchange={(e) => selectDevice(Number(e.currentTarget.value))}>
         {#each app.chain as c}<option value={c.n}>{t("app.chainEntry", { n: c.n, model: c.model || "?" })}</option>{/each}
       </select>
@@ -174,7 +174,7 @@
           <button class="ghost hist" title={t("app.undo")} aria-label={t("app.undo")} disabled={!history.canUndo || history.busy} onclick={undoChange}>↶</button>
           <button class="ghost hist" title={t("app.redo")} aria-label={t("app.redo")} disabled={!history.canRedo || history.busy} onclick={redoChange}>↷</button>
         {/if}
-        {#if !app.demo && !app.bootloader}<button class="ghost" title={t("app.readEverythingAgain")} onclick={reload}><Icon name="refresh" /></button>{/if}
+        {#if !app.demo && !app.bootloader}<button class="ghost" title={t("app.readEverythingAgain")} onclick={reloadAll}><Icon name="refresh" /></button>{/if}
         {#if !isAndroid()}<button onclick={disconnect}>{t("app.disconnect")}</button>{/if}<!-- the app: the service holds the connection (#29) -->
       {:else if app.status === "offline"}
         <!-- the welcome panel has the connect buttons; here only where it is not shown -->
@@ -193,7 +193,7 @@
       <div class="panel alert" role="alert"><span>{app.error}</span><button class="ghost" onclick={() => (app.error = "")}>{t("app.close")}</button></div>
     {/if}
     {#if app.silent}
-      {@const back = holdPreset(app.silent, app.device.preset.loaded)}
+      {@const back = holdPreset(app.silent, app.devices[silentDevice()]?.preset.loaded ?? null)}
       <div class="panel alert" role="alert" data-testid="silent">
         <span>{app.silent.what === "compare" ? t("app.silentCompare") : t("app.silentRestore")}
           {online ? (back !== null ? t("app.silentPreset", { b: (app.silent.other ?? 0) + 1 }) : "") : t("app.silentOffline")}</span>
@@ -206,7 +206,7 @@
     {#if app.status === "reading" && app.progress}
       <div class="center">
         <section class="panel welcome">
-          <h2>{t("app.readingDevice")}</h2>
+          <h2>{app.readingChain ? t("app.readingChain", { n: app.readingChain }) : t("app.readingDevice")}</h2>
           <p class="muted">{t("app.mixerFiltersTakeFew")}</p>
           <progress value={app.progress.done} max={app.progress.total}></progress>
           <p class="muted num">{app.progress.current}</p>

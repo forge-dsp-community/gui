@@ -128,8 +128,8 @@ describe("writes while a control is dragged (#55)", () => {
     const p = loadPreset(1);
     await vi.advanceTimersByTimeAsync(500);
     expect(await p).toBe("");
-    const sets = lines.filter((l) => l.text.startsWith("set.")).map((l) => /\S+ ([\w.]+)=/.exec(l.text)![1]);
-    expect(sets).toEqual(["gain.out.1", "gain.out.1", "preset.loaded"]);
+    const sets = lines.filter((l) => l.text.startsWith("set.")).map((l) => /set\.(\d [\w.]+)=/.exec(l.text)![1]);
+    expect(sets).toEqual(["1 gain.out.1", "1 gain.out.1", "2 preset.loaded", "1 preset.loaded"]);   // the demo is a chain of two
     expect(values("gain.out.1")).toEqual([100, 105]);
   });
 

@@ -1,3 +1,4 @@
+import { chainTransport } from "./chain";
 import { LineSplitter, type Transport } from "./types";
 
 // The Forge firmware as WebAssembly (forge-dsp-firmware tools/sim): the real command interpreter,
@@ -111,12 +112,17 @@ export function simTransport(m: SimModule, flavour: string, store: SimStore = br
   };
 }
 
-/** load the module of a flavour from next to the page and connect */
+/** load the module of a flavour from next to the page and connect; "A,B": a chain of two (#30) */
 export async function openSim(flavour: string, base = SIM_BASE): Promise<Transport> {
+  const [first, second] = flavour.split(",");
+  if (second) return chainTransport(await openSim(first, base), await openOne(second, base, first === second ? `${second}-2` : second));
+  return openOne(first, base, first);
+}
+async function openOne(flavour: string, base: string, kept: string): Promise<Transport> {
   const url = new URL(`${base}forge-sim-${flavour}.mjs`, location.href).href;
   const factory = (await import(/* @vite-ignore */ url)).default as (o: object) => Promise<SimModule>;
   const m = await factory({ print: () => undefined, printErr: () => undefined });   // harness debug lines
-  return simTransport(m, flavour);
+  return simTransport(m, kept);
 }
 
 /** forget the simulated EEPROM (factory state on the next connect) */

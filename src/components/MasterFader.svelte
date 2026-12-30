@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { app, setMaster } from "../lib/app.svelte";
+  import { app, chainMaster, selectDevice, setMaster } from "../lib/app.svelte";
   import { masterDb, masterOf, masterValue } from "../lib/device";
   import VFader from "./VFader.svelte";
   import { t } from "../lib/i18n/index.svelte";
@@ -8,8 +8,10 @@
   // attenuation on top of the preset like the rotary encoder; the stored levels stay as they are.
   // Same fader as on the pages (VFader, horizontal) with the editable dB field of DbFader.
   const MIN_DB = -60;
-  const m = $derived(masterOf(app.device));
-  const v = $derived(m ? app.device.events[m.odd] : undefined);
+  // One master for every Forge of the chain (#30). Those that stand elsewhere, or have no volume block, are named.
+  const c = $derived(chainMaster());
+  const m = $derived(c ? masterOf(app.devices[c.dev]) : null);
+  const v = $derived(c?.value);
   const db = $derived(v === undefined ? null : masterDb(v));
   const text = $derived(db === null ? "–" : db <= MIN_DB ? "−∞" : (db < 0 ? "−" : "") + Math.abs(db).toFixed(1));
   const toDb = (f: number) => Math.round((MIN_DB + f * -MIN_DB) * 2) / 2;
@@ -31,6 +33,13 @@
         disabled={db === null} onfrac={(f) => put(toDb(f))} onstep={(d) => db !== null && put(Math.max(MIN_DB, db + d * 0.5))} />
     </div>
     <label class="num val"><input value={text} onchange={typed} aria-label={t("ui.masterDB")} disabled={db === null} /><span>dB</span></label>
+    {#each c?.off ?? [] as o (o.dev)}
+      {#if o.value === null}
+        <button class="ghost off" title={t("ui.masterMissingHint", { n: o.dev })} onclick={async () => { await selectDevice(o.dev); app.page = "modc"; }}>{t("ui.masterMissing", { n: o.dev })}</button>
+      {:else}
+        <span class="off num" title={t("ui.masterOffHint", { n: o.dev })}>{t("ui.masterOff", { n: o.dev, db: masterDb(o.value).toFixed(1).replace("-", "−") })}</span>
+      {/if}
+    {/each}
   </div>
 {:else if app.device.identity.firmware}
   <button class="ghost nomaster" onclick={() => (app.page = "modc")}
@@ -42,6 +51,7 @@
   .nomaster { font-size: .78rem; color: var(--muted); }
   .master { display: flex; align-items: center; gap: .45rem; }
   .lbl { font-size: .72rem; color: var(--muted); }
+  .off { font-size: .72rem; color: var(--warn); }
   .val { display: flex; align-items: baseline; gap: .05rem; font-size: .7rem; color: var(--muted); }
   .val input { width: 3.1rem; text-align: center; border: 1px solid transparent; background: none; padding: .1rem; border-radius: 6px;
     font: inherit; font-size: .85rem; color: var(--fg); }

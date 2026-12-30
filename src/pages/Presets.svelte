@@ -1,13 +1,23 @@
 <script lang="ts">
   import { t } from "../lib/i18n/index.svelte";
   import { saveFile } from "../lib/saveFile";
-  import { app, comparePreset, inName, loadPreset, outName, restoreTuning, saveTuningFile, reloadQuiet, writeOnce } from "../lib/app.svelte";
+  import { allDevices, app, comparePreset, inName, loadPreset, outName, restoreTuning, saveTuningFile, reloadQuiet, writeAll } from "../lib/app.svelte";
   import { compareRows, entriesToWrite, inPreset, parseCfg, restorable, stateToEntries, type CompareRow, type Entry } from "../lib/device";
   import CompareTable from "../components/CompareTable.svelte";
 
   const d = $derived(app.device);
-  const count = $derived(d.identity.presets || 4);
-  const loaded = $derived(d.preset.loaded);
+  // the chain has one preset (#30): load, copy, erase and start act on every Forge. Comparison and files
+  // belong to the one chosen in the header.
+  const devs = $derived(allDevices());
+  const count = $derived(Math.min(...devs.map((n) => app.devices[n].identity.presets || 4)));
+  const loaded = $derived(devs.every((n) => app.devices[n].preset.loaded === d.preset.loaded) ? d.preset.loaded : null);
+  const select = $derived(devs.every((n) => app.devices[n].preset.select === d.preset.select) ? d.preset.select : null);
+  /** "geladen", or on which Forge when they differ */
+  function where(what: "loaded" | "select", n: number): string {
+    const on = devs.filter((x) => app.devices[x].preset[what] === n);
+    const text = what === "loaded" ? t("presets.loaded") : t("presets.atStart");
+    return !on.length ? "" : on.length === devs.length ? text : t("presets.onDevice", { text, n: on.join(", ") });
+  }
   let busy = $state("");
   let note = $state("");
 
@@ -30,28 +40,27 @@
   });
   const copy = (n: number) => run(t("presets.copyingPresetN", { n: n + 1 }), async () => {
     if (!confirm(t("presets.copyLoadedPresetPreset", { a: loaded! + 1, b: n + 1 }))) return;
-    const err = await writeOnce("preset.copy", n);
+    const err = await writeAll("preset.copy", n);
     await sleep(1500);
     return err ? t("presets.copyRefusedErr", { err }) : t("presets.presetCopiedB", { a: loaded! + 1, b: n + 1 });
   });
   const erase = (n: number) => run(t("presets.erasingPresetN", { n: n + 1 }), async () => {
-    if (!confirm(t("presets.erasePresetNAll", { n: n + 1 }))) return;
-    const err = await writeOnce("preset.erase", n);
+    if (!confirm(t("presets.erasePresetNAll", { n: n + 1 }) + (devs.length > 1 ? ` ${t("presets.onEveryForge")}` : ""))) return;
+    const err = await writeAll("preset.erase", n);
     await sleep(1500);
-    if (!err && n === loaded) await reloadQuiet();
+    for (const x of devs) if (app.devices[x].preset.loaded === n) await reloadQuiet(x);
     return err ? t("presets.eraseRefusedErr", { err }) : t("presets.presetNErased", { n: n + 1 });
   });
   const startWith = (n: number) => run(t("presets.saving"), async () => {
-    const err = await writeOnce("preset.select", n);
-    if (!err) d.preset.select = n;
+    const err = await writeAll("preset.select", n, (x) => (app.devices[x].preset.select = n));
     return err ? t("presets.refusedErr", { err }) : t("presets.forgeNowStartsPreset", { n: n + 1 });
   });
 
   // --- compare (#24) ------------------------------------------------------------------------
   const names = { out: outName, in: inName };
   let cmp = $state<{ title: string; a: string; b: string; rows: CompareRow[] } | null>(null);
-  const compare = (n: number) => run(t("presets.comparingAB", { a: loaded! + 1, b: n + 1 }), async () => {
-    const a = loaded!;
+  const compare = (n: number) => run(t("presets.comparingAB", { a: d.preset.loaded! + 1, b: n + 1 }), async () => {
+    const a = d.preset.loaded!;
     if (!app.demo && !confirm(t("presets.compareConfirm", { a: a + 1, b: n + 1 }))) return;
     cmp = null;
     const r = await comparePreset(n);
@@ -112,6 +121,13 @@
     {#if progress}<progress value={progress.done} max={progress.total}></progress>{/if}</div>
 {/if}
 
+{#if devs.length > 1}
+  <p class="muted chain">{t("presets.chain", { model: `${app.target}: ${d.identity.model || "?"}` })}</p>
+  {#if loaded === null}
+    <div class="panel msg differ" role="alert" data-testid="presets-differ">{t("presets.differ", { list: devs.map((n) => t("presets.differEntry", { n, p: app.devices[n].preset.loaded !== null ? app.devices[n].preset.loaded! + 1 : "–" })).join(", ") })}</div>
+  {/if}
+{/if}
+
 <div class="cards">
   {#each Array.from({ length: count }, (_, i) => i) as n}
     <section class="panel card" class:on={loaded === n}>
@@ -119,16 +135,16 @@
         <span class="big num">{n + 1}</span>
         <div>
           <strong>Preset {n + 1}</strong>
-          <span class="muted small">{loaded === n ? t("presets.loaded") : " "}{d.preset.select === n ? ` · ${t("presets.atStart")}` : ""}</span>
+          <span class="muted small">{[where("loaded", n), where("select", n)].filter(Boolean).join(" · ") || " "}</span>
         </div>
       </div>
       <div class="btns">
         {#if loaded === n}
-          <button disabled={!!busy || d.preset.select === n} onclick={() => startWith(n)}>{t("presets.loadAtStart")}</button>
+          <button disabled={!!busy || select === n} onclick={() => startWith(n)}>{t("presets.loadAtStart")}</button>
         {:else}
           <button class="primary" disabled={!!busy} onclick={() => load(n)}>{t("common.load")}</button>
           <button disabled={!!busy || loaded === null} title={t("presets.copyLoadedPresetHere")} onclick={() => copy(n)}>{t("presets.copyHere")}</button>
-          <button disabled={!!busy || loaded === null} title={t("presets.compareTitle")} onclick={() => compare(n)}>{t("presets.compare")}</button>
+          <button disabled={!!busy || d.preset.loaded === null || d.preset.loaded === n} title={t("presets.compareTitle")} onclick={() => compare(n)}>{t("presets.compare")}</button>
         {/if}
         <button class="ghost danger" disabled={!!busy} onclick={() => erase(n)}>{t("presets.erase")}</button>
       </div>
@@ -172,6 +188,8 @@
 </section>
 
 <style>
+  .chain { margin: 0 0 .75rem; font-size: .85rem; }
+  .differ { color: var(--warn); margin-bottom: .75rem; }
   .head { margin-bottom: 1rem; }
   .msg { padding: .6rem 1rem; margin-bottom: .75rem; display: grid; gap: .4rem; }
   .msg.busy { border-color: color-mix(in srgb, var(--accent) 50%, transparent); }

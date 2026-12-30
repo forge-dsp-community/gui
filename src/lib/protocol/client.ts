@@ -2,6 +2,14 @@ import type { Transport } from "../transport/types";
 import { parseAnswer, type Answer } from "./answer";
 import { getLine, setLine, setLineRaw, type LineOptions, type Target, type Value } from "./request";
 
+/** what reading and writing a device needs */
+export interface ForgeLink {
+  get(reg: string, o?: LineOptions): Promise<Answer[]>;
+  set(reg: string, v: Value, o?: LineOptions): Promise<Answer[]>;
+  setRaw(reg: string, valueText: string, o?: LineOptions): Promise<Answer[]>;
+  readonly garbled: number;
+}
+
 /**
  * One request at a time, as the firmware handles one line after another. A request is done on
  * the first answer for its register (or an error); wildcard requests (`.*`) collect lines until
@@ -32,6 +40,14 @@ export class ForgeClient {
   get(reg: string, o?: LineOptions) { const x = this.opts(o); return this.request(getLine(reg, x), reg, o?.timeoutMs, x.target, o?.until); }
   set(reg: string, v: Value, o?: LineOptions) { const x = this.opts(o); return this.request(setLine(reg, v, x), reg, o?.timeoutMs, x.target); }
   setRaw(reg: string, valueText: string, o?: LineOptions) { const x = this.opts(o); return this.request(setLineRaw(reg, valueText, x), reg, o?.timeoutMs, x.target); }
+  /** the same line, spoken to one Forge of the chain (#30) */
+  at(target: Target): ForgeLink {
+    const c = this;
+    return {
+      get: (reg, o) => c.get(reg, { ...o, target }), set: (reg, v, o) => c.set(reg, v, { ...o, target }), setRaw: (reg, v, o) => c.setRaw(reg, v, { ...o, target }),
+      get garbled() { return c.garbled; },
+    };
+  }
   /** raw line from a console; resolves with the answers seen until quiet */
   send(line: string) { return this.request(line.endsWith("\n") ? line : line + "\r\n", "*"); }
   private opts(o?: LineOptions): LineOptions & { target: Target } { return { ...o, target: o?.target ?? this.target }; }

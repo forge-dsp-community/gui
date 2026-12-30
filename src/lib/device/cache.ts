@@ -2,7 +2,7 @@
 // system.cfg.version = [number, loaded preset] (forge-dsp-firmware#63). Number and preset as at the last
 // complete read: the stored values are still the ones read then, and only what changes on its own is
 // read. In every other case (other number, older firmware, no complete read so far) everything is read.
-import type { ForgeClient } from "../protocol/client";
+import type { ForgeLink } from "../protocol/client";
 import { applyAnswer, emptyState, type DeviceState } from "./model";
 import { readDevice, type ReadProgress } from "./read";
 
@@ -69,12 +69,12 @@ export function readGaps(s: DeviceState): string[] {
   return gaps;
 }
 
-async function one(c: ForgeClient, reg: string, s: DeviceState): Promise<boolean> {
+async function one(c: ForgeLink, reg: string, s: DeviceState): Promise<boolean> {
   const r = await c.get(reg).catch(() => []);
   for (const a of r) applyAnswer(s, a);
   return r.some((a) => a.kind === "get");
 }
-async function cfgVersion(c: ForgeClient): Promise<[number, number] | null> {
+async function cfgVersion(c: ForgeLink): Promise<[number, number] | null> {
   const a = (await c.get("system.cfg.version").catch(() => [])).find((x) => x.kind === "get");
   const v = Array.isArray(a?.value) ? a.value.map(Number) : [];
   return v.length === 2 && v.every(Number.isInteger) ? [v[0], v[1]] : null;
@@ -84,7 +84,7 @@ async function cfgVersion(c: ForgeClient): Promise<[number, number] | null> {
  * Reads the device, from the store where its stored settings are still the same. fresh: everything is
  * read from the device in any case (and kept).
  */
-export async function readDeviceCached(c: ForgeClient, store: CacheStore, gui: string,
+export async function readDeviceCached(c: ForgeLink, store: CacheStore, gui: string,
   onProgress: (p: ReadProgress) => void = () => {}, fresh = false): Promise<DeviceState> {
   const id = emptyState();
   onProgress({ done: 0, total: 1, current: "system.cfg.version" });

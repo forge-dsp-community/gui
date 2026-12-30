@@ -13,7 +13,10 @@ let moving = false;
 
 export const history = $state({ canUndo: false, canRedo: false, busy: false });
 
-const snap = (d: DeviceState): Snap => new Map(stateToEntries(d).map(([r, v]) => [r, canonical(r, v)]));
+/** every Forge of the chain in one step (#30): the registers of the second one as "2 gain.out.1" */
+const snap = (all: [number, DeviceState][]): Snap => new Map(all.flatMap(([n, d]) =>
+  stateToEntries(d).map(([r, v]): [string, string] => [n === 1 ? r : `${n} ${r}`, canonical(r, v)])));
+const split = (key: string): [number, string] => { const m = /^(\d) (.*)$/.exec(key); return m ? [Number(m[1]), m[2]] : [1, key]; };
 const same = (a: Snap, b: Snap) => a.size === b.size && [...a].every(([k, v]) => b.get(k) === v);
 function update() {
   history.canUndo = at > 0;
@@ -21,16 +24,16 @@ function update() {
 }
 
 /** a new starting point: after reading the device, loading a preset, switching the device */
-export function historyReset(d: DeviceState) {
+export function historyReset() {
   clearTimeout(timer);
-  steps = [snap(d)];
+  steps = [snap(current())];
   at = 0;
   update();
 }
 
-let current: () => DeviceState = () => { throw new Error("history not attached"); };
-/** where the state lives (app.device); set once by the app */
-export function historyAttach(get: () => DeviceState) { current = get; }
+let current: () => [number, DeviceState][] = () => { throw new Error("history not attached"); };
+/** where the states live, with the number of the device; set once by the app */
+export function historyAttach(get: () => [number, DeviceState][]) { current = get; }
 
 /** a write happened: the step is taken once the writes are quiet */
 export function historyTouch() {
@@ -58,16 +61,16 @@ function commit() {
 export function stepDiff(now: Snap, to: Snap): [string, string][] {
   const out: [string, string][] = [];
   for (const [r, v] of to) if (now.get(r) !== v) out.push([r, v]);
-  for (const r of now.keys()) if (!to.has(r) && r.startsWith("system.channel.name.")) out.push([r, '""']);
+  for (const r of now.keys()) if (!to.has(r) && split(r)[1].startsWith("system.channel.name.")) out.push([r, '""']);
   // the profile last: its values are in place before it becomes active
-  return out.sort(([a], [b]) => Number(a === "mixer.position") - Number(b === "mixer.position"));
+  return out.sort(([a], [b]) => Number(split(a)[1] === "mixer.position") - Number(split(b)[1] === "mixer.position"));
 }
 
 export interface HistoryIo {
   /** write one register (value text as in a .cfg); "" = ok */
-  writeRaw(reg: string, text: string): Promise<string>;
+  writeRaw(reg: string, text: string, dev: number): Promise<string>;
   /** the register is written: put the value into the state (or read it back) */
-  applied(reg: string, text: string): Promise<unknown>;
+  applied(reg: string, text: string, dev: number): Promise<unknown>;
   /** no write on its way */
   idle(): Promise<void>;
 }
@@ -81,9 +84,10 @@ async function go(to: number, io: HistoryIo): Promise<string> {
     await io.idle();
     const diff = stepDiff(snap(current()), steps[to]);
     let err = "";
-    for (const [r, v] of diff) {
-      const e = await io.writeRaw(r, v);
-      if (e) err = e; else await io.applied(r, v);
+    for (const [key, v] of diff) {
+      const [n, r] = split(key);
+      const e = await io.writeRaw(r, v, n);
+      if (e) err = e; else await io.applied(r, v, n);
     }
     at = to;
     return err;
