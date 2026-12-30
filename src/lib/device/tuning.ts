@@ -89,3 +89,19 @@ export const restorable = (reg: string) =>
   /^(mixer\.(position|\d+\.\d+\.\d+)|gain\.(in|out|spdif)\.\d+|(mute|phase)\.out\.\d+|delay\.(in\.)?\d+|system\.channel\.name\.\d+|modc\.\d+|biquad\.\d+\.\d+\.calc|extender\.ir\.custom\.\d+)$/.test(reg);
 
 export { bypass as isBypass };
+
+/**
+ * Order in which a tuning is written to a playing device: filters and delays before anything that lets
+ * more sound through, the mixer profile after its values, mutes last (gui#57).
+ */
+export function restoreOrder(entries: Entry[]): Entry[] {
+  const RANK = [/^biquad\./, /^phase\./, /^delay\./, /^mixer\.\d/, /^mixer\.position$/, /^modc\./, /^gain\./, /^(?!mute\.)/, /^mute\./];
+  const rank = (r: string) => RANK.findIndex((x) => x.test(r));
+  return [...entries].sort(([a], [b]) => rank(a) - rank(b));
+}
+
+/** the register to read for one that was written; the mixer has no reads of single values */
+export function readRegister(reg: string): string {
+  if (/^mixer\.\d+\.\d+\.\d+$/.test(reg)) return "mixer.*";
+  return reg.replace(/\.calc$/, "").replace(/^(modc\.\d+)\..*/, "$1").replace(/^(system\.dsp\.limiter)\.\d+$/, "$1");
+}

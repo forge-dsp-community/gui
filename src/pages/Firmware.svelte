@@ -3,7 +3,7 @@
   import { t, tx } from "../lib/i18n/index.svelte";
   import { explain } from "../lib/errors";
   import { saveFile } from "../lib/saveFile";
-  import { app, bootReadDone, leaveBootloader, usbFast, usbSlow, query, reload, updateAccess, waitForBootloader, withSd, type BootWaitState } from "../lib/app.svelte";
+  import { app, bootReadDone, leaveBootloader, usbFast, usbSlow, query, reload, updateAccess, waitForBootloader, withSd, type BootWaitState, holdPort } from "../lib/app.svelte";
   import { backupInfo, freeSlot, isPort, parseScan, sdBackup, sdList, sdState, type BackupInfo } from "../lib/device";
   import { describeFlash } from "../lib/boot/identify";
   import { isNative } from "../lib/native";
@@ -172,6 +172,7 @@
     if (!confirm(msg)) return;
     running = true; upd.steps = []; upd.result = null; upd.saved = null; upd.sdNote = "";
     androidKeepScreenOn(true);
+    let release = () => {};
     const name = (what: string) => `forge-${identity || "unbekannt"}-${what}-${day()}.bin`;
     try {
       if (original) {
@@ -183,7 +184,7 @@
         flow = null;
         if (!ok) { upd.result = { ok: false, text: t("firmware.cancelled") }; return; }
       }
-      app.exclusive = true;
+      release = holdPort({ restarts: true });
       if (app.bootloader) {
         step("read");
         while (app.bootloader?.read) { step("read", app.bootloader.read.done, app.bootloader.read.total); await new Promise((r) => setTimeout(r, 300)); }
@@ -200,7 +201,6 @@
       let onCard = false;
       if (backup && port && sd && sdUsable) {
         step("sdbackup", 0, 1);
-        app.exclusive = false;   // withSd takes the port itself
         try {
           const r = await withSd((l) => sdBackup(l, sd!.info, (i, parts) => step("sdbackup", i, parts.length)));
           onCard = true;
@@ -208,7 +208,6 @@
         } catch (e) {
           upd.sdNote = t("firmware.backupCardFailedErr", { err: explain(e) });
         }
-        app.exclusive = true;
       }
       await usbSlow();   // the bootloader measures the rate at 38400 (forge-dsp-firmware#62)
       const io = updateAccess();
@@ -224,7 +223,7 @@
         },
       }, { image: file.image, backup: backup && !onCard && !app.bootloader, identity });
       upd.result = { ok: true, text: t("firmware.doneNBytesWritten", { n: r.written }) };
-      app.exclusive = false;
+      release();
       sdChecked = false; sd = null;
       await reload();
       await usbFast();
@@ -233,7 +232,7 @@
       upd.result = { ok: false, text: u ? `${tx(STEP_LABEL[u.step])}: ${explain(u.message)}` : explain(e), touched: u?.flashTouched, complete: u?.complete };
     } finally {
       flow = null;
-      running = false; app.exclusive = false;
+      running = false; release();
       androidKeepScreenOn(false);
     }
   }
