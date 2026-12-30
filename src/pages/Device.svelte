@@ -3,13 +3,17 @@
   // type/flags/events/sets: switching on and off (the last block), Clickless, main clock, S/PDIF
   // receiver and ES9038PRO. Everything else stays on the page of the control blocks.
   import { t, tk, tx, type Key } from "../lib/i18n/index.svelte";
-  import { app, sendModc, writeOnce } from "../lib/app.svelte";
+  import { allDevices, app, sendModc as sendTo, writeOnce as writeTo } from "../lib/app.svelte";
   import { availableTypes, copyModc, decodeStartup, deviceHasChip, emptyModc, eventOptions, isPort, modcType, type Modc } from "../lib/device";
+  import DeviceTitle from "../components/DeviceTitle.svelte";
   import ModcFields from "../components/ModcFields.svelte";
   import FactoryReset from "../components/FactoryReset.svelte";
   import SpdifOut from "../components/SpdifOut.svelte";
 
-  const d = $derived(app.device);
+  let { dev = 1 }: { dev?: number } = $props();
+  const d = $derived(app.devices[dev]);
+  const sendModc = (n: number, before: Modc) => sendTo(n, before, dev);
+  const writeOnce = (reg: string, v: number) => writeTo(reg, v, undefined, dev);
   const total = $derived(d.identity.modcBlocks || 32);
   const power = $derived(d.modc[total]);
   const events = $derived(eventOptions(total));
@@ -68,10 +72,13 @@
   const sec = (ms: number) => dec(ms / 1000);
 </script>
 
+{#if allDevices()[0] === dev}
 <header class="head">
   <h2>{t("device.title")}</h2>
   <p class="muted">{t("device.intro")}</p>
 </header>
+{/if}
+<DeviceTitle {dev} />
 
 {#if err}<div class="panel alert" role="alert">{t("modc.refusedByDeviceErr", { err })}</div>{/if}
 {#if saved && !err}<p class="ok small" role="status">{saved}</p>{/if}
@@ -169,10 +176,10 @@
 {/each}
 
 <!-- forge-dsp-firmware#82: with every port firmware; before 2.7 (no system.spdif.out) locked with a hint -->
-{#if isPort(d) || d.spdifOut !== null}<SpdifOut />{/if}
+{#if isPort(d) || d.spdifOut !== null}<SpdifOut {dev} />{/if}
 
 <!-- forge-dsp-firmware#81: system.reinit in every port build from 2.6.2 (older ones answer "unknown command") -->
-{#if isPort(d)}<FactoryReset />{/if}
+{#if isPort(d)}<FactoryReset {dev} />{/if}
 
 <style>
   .head { margin-bottom: 1rem; }

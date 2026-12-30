@@ -33,7 +33,7 @@ test("update with the backup on the card in the Forge", async ({ page }) => {
 
   // the way back (forge-dsp-firmware#65): the backup is listed on the memory card page and can be restored
   await page.locator("nav").getByRole("button", { name: "Speicherkarte", exact: true }).click();
-  const row = page.locator("section.backups tr", { hasText: "96ELN-4.0" });
+  const row = page.getByTestId("forge-1").locator("section.backups tr", { hasText: "96ELN-4.0" });
   await expect(row).toContainText("mit Firmware");
   page.once("dialog", (d) => d.accept());
   await row.getByRole("button", { name: "Presets", exact: true }).click();

@@ -4,16 +4,10 @@ import { expect, test } from "@playwright/test";
 test("finds the second device and shows it", async ({ page }) => {
   await page.goto("./?demo");
   await expect(page.locator("header.top strong")).toHaveText("Forge DSP 96ELN + CORED8", { timeout: 15_000 });
-  const sel = page.getByLabel("Gerät in der Kette");
-  await expect(sel).toHaveCount(0);           // the overview shows both, no choice there
-  await page.locator("nav").getByRole("button", { name: "Steuerblöcke", exact: true }).click();
-  await expect(sel.locator("option")).toHaveText(["Gerät 1: 96ELN", "Gerät 2: CORED8"]);
-  await sel.selectOption("2");
-  await expect(page.locator("header.top strong")).toHaveText("Forge DSP CORED8");
+  await expect(page.getByLabel("Gerät in der Kette")).toHaveCount(0);      // nothing to choose: the pages show both
   await page.locator("nav").getByRole("button", { name: "Firmware", exact: true }).click();
+  await expect(page.getByTestId("firmware-chain")).toContainText("Gerät 2: CORED8");
   await expect(page.getByText(/Das Update geht nur für Gerät 1/)).toBeVisible();
-  await sel.selectOption("1");
-  await expect(page.locator("header.top strong")).toHaveText("Forge DSP 96ELN");
 });
 
 test("overview, master and presets for both devices (#30)", async ({ page }) => {
@@ -30,8 +24,11 @@ test("overview, master and presets for both devices (#30)", async ({ page }) => 
   await page.locator(".card").nth(2).getByRole("button", { name: "Laden" }).click();
   await expect(page.locator(".card").nth(2)).toContainText("geladen");
   await expect(page.getByTestId("presets-differ")).toHaveCount(0);
-  await page.getByLabel("Gerät in der Kette").selectOption("2");
-  await expect(page.locator("footer")).toContainText("Preset 3");
+  await expect(page.locator("footer").getByText("Preset 3")).toHaveCount(2);
+  await expect(page.getByTestId("preset-file-2")).toContainText("CORED8");
+  // the comparison: a table per Forge
+  await page.locator(".card").nth(1).getByRole("button", { name: "Vergleichen" }).click();
+  await expect(page.getByText(/^Gerät 2: /).first()).toBeVisible();
 });
 
 test("mixer, filters and delay with the channels of both (#30)", async ({ page }) => {
@@ -58,4 +55,19 @@ test("mixer, filters and delay with the channels of both (#30)", async ({ page }
   await go("Filter & EQ");
   await page.getByRole("tab", { name: /2·1/ }).click();
   await expect(page.locator(".plothead h3")).toHaveText("2·1 Front L");
+});
+
+test("the other pages have a part for each device (#30)", async ({ page }) => {
+  page.on("dialog", (d) => d.accept());
+  await page.goto("./?demo");
+  await expect(page.getByTestId("overview-2")).toBeVisible({ timeout: 15_000 });
+  for (const name of ["Steuerblöcke", "Biquad-Verteilung", "Diagnose", "Speicherkarte", "Geräteeinstellungen"]) {
+    await page.locator("nav").getByRole("button", { name, exact: true }).click();
+    await expect(page.getByTestId("forge-1"), name).toContainText("Gerät 1: 96ELN");
+    await expect(page.getByTestId("forge-2"), name).toContainText("Gerät 2: CORED8");
+    await expect(page.locator("main h2"), name).toHaveCount(1);
+  }
+  await page.locator("nav").getByRole("button", { name: "Steuerblöcke", exact: true }).click();
+  await page.getByRole("button", { name: "Weitergabe einrichten" }).click();
+  await expect(page.getByTestId("forward-master")).toHaveCount(0);
 });

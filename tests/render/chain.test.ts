@@ -10,7 +10,7 @@ declare const process: { cwd(): string };
 const real = await import(/* @vite-ignore */ `file://${process.cwd()}/tests/sim/forge-sim-V40-96ELN.mjs`).catch(() => null);
 const line = vi.hoisted(() => ({ tx: [] as string[], answer: (_l: string): string | null => null, open: null as null | (() => Promise<unknown>) }));
 vi.mock("../../src/lib/transport/sim", async (orig) => ({ ...(await orig<object>()), openSim: () => line.open!() }));
-const { allDevices, app, chainMaster, connect, disconnect, loadPreset, muteAll, outName, selectDevice, setMaster, setOutName, undoChange, write } = await import("../../src/lib/app.svelte");
+const { allDevices, app, chainMaster, connect, disconnect, forwardMaster, loadPreset, muteAll, notForwarded, outName, query, sendModc, setMaster, setOutName, undoChange, write, writeOnce } = await import("../../src/lib/app.svelte");
 const { default: Overview } = await import("../../src/pages/Overview.svelte");
 const { default: Presets } = await import("../../src/pages/Presets.svelte");
 
@@ -116,12 +116,33 @@ describe.skipIf(!real)("two Forges in the chain (gui#30)", () => {
     expect(chainMaster()?.off).toEqual([]);
   }, 20_000);
 
-  it("choosing a device reads nothing", async () => {
+  it("control blocks of the second are written to the second", async () => {
+    const from = line.tx.length, other = JSON.stringify(app.devices[1].modc[3]);
+    const before = JSON.parse(JSON.stringify(app.devices[2].modc[3]));
+    Object.assign(app.devices[2].modc[3], { enable: 1, type: 50, events: [5, 0, 0, 0] });
+    expect(await sendModc(3, before, 2)).toBe("");
+    expect(sets(from).length).toBeGreaterThan(0);
+    expect(sets(from).every((l) => l.startsWith("set.2 modc.3"))).toBe(true);
+    expect(JSON.stringify(app.devices[1].modc[3])).toBe(other);
+  }, 20_000);
+
+  it("the master is handed on by control blocks: values first, then the blocks", async () => {
+    app.devices[1].modc[2] = { enable: 1, type: 16, flags: [255, 0, 0, 0], events: [58, 59, 0, 0], sets: [0, 0, 0, 0] };
+    app.devices[1].events = { 58: 200, 59: 202 };
+    expect(notForwarded()).toEqual([[1, 2]]);
     const from = line.tx.length;
-    await selectDevice(2);
-    expect(app.device).toBe(app.devices[2]);
-    expect(line.tx.slice(from).filter((l) => !/vu|status/.test(l))).toEqual([]);
-    expect(app.status).toBe("online");
+    expect(await forwardMaster()).toBe("");
+    expect(notForwarded()).toEqual([]);
+    const s = sets(from);
+    expect(s.slice(0, 2)).toEqual(["set.2 event.81.value=200", "set.2 event.82.value=202"]);
+    const sync = s.findIndex((l) => l.startsWith("set.1 modc."));
+    expect(s.slice(2, sync).every((l) => l.startsWith("set.2 modc."))).toBe(true);
+    expect(masterOf(app.devices[2])).toMatchObject({ odd: 81, even: 82 });
+    expect(chainMaster()).toMatchObject({ dev: 1, value: 200, off: [] });
+    // event.block.1, what the block sends to the slave port, is events 81 and on in the real firmware
+    await writeOnce("event.block.1", [150, 151, 0, 0], 300, 2);
+    await query("event.81.value", 2);
+    expect(app.devices[2].events[81]).toBe(150);
   }, 20_000);
 
   it("the pages show both", async () => {
@@ -191,7 +212,6 @@ describe.skipIf(!real)("two Forges in the chain (gui#30)", () => {
   }, 20_000);
 
   it("the second is switched off: it leaves the pages, the first goes on", async () => {
-    await selectDevice(2);
     line.answer = (l) => (/^\w+\.2 /.test(l) ? "" : null);
     await vi.waitFor(() => expect(allDevices()).toEqual([1]), 40_000);
     expect([app.target, app.status, app.chain.length]).toEqual([1, "online", 0]);

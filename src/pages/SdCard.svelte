@@ -2,14 +2,17 @@
   import { t, tx } from "../lib/i18n/index.svelte";
   import { explain } from "../lib/errors";
   import { saveFile } from "../lib/saveFile";
-  import { afterRestart, app, withSd } from "../lib/app.svelte";
+  import { afterRestart, allDevices, app, withSd as withSdOf } from "../lib/app.svelte";
   import { backupInfoText, cardBackups, isPort, sdDelete, sdDownload, sdList, sdNameFor, sdRestore, sdState, sdUpload, validSdName,
     type CardBackup, type SdFile, type SdState } from "../lib/device";
+  import DeviceTitle from "../components/DeviceTitle.svelte";
   import Icon from "../components/Icon.svelte";
 
   // Files on the microSD in the Forge (port firmware, forge-dsp-firmware#59), transferred over the
   // serial line in blocks with a checksum. Slow (38400 Bd): fine for presets and logs.
-  const port = $derived(isPort(app.device));
+  let { dev = 1 }: { dev?: number } = $props();
+  const port = $derived(isPort(app.devices[dev]));
+  const withSd = <T,>(fn: Parameters<typeof withSdOf<T>>[0]) => withSdOf(fn, dev);
   let card = $state<SdState | null>(null);
   let files = $state<SdFile[]>([]);
   let busy = $state("");
@@ -58,7 +61,7 @@
     let ok = false;
     await run(t("sdcard.restoring", { what: tx(p.label), slot: b.slot }), () => withSd(async (l) => { await sdRestore(l, p.part, b.slot); ok = true; }));
     if (ok) {
-      await afterRestart();
+      await afterRestart(dev);
       await refresh();   // the card as the restarted Forge sees it
       note = t("sdcard.restoredRestart", { what: tx(p.label), slot: b.slot });
     }
@@ -127,10 +130,13 @@
   const eta = (n: number) => (n > 3000 ? ` ${t("sdcard.aboutNS", { n: Math.ceil(n / 300) })}` : "");
 </script>
 
+{#if allDevices()[0] === dev}
 <header class="head">
   <h2>{t("common.memoryCard")}</h2>
   <p class="muted">{t("sdcard.readWriteDeleteFiles")}</p>
 </header>
+{/if}
+<DeviceTitle {dev} />
 
 {#if !port}
   <section class="panel box"><p class="muted">{t("sdcard.functionNeedsPortFirmware")}</p></section>

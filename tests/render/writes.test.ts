@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushSync, mount, unmount } from "svelte";
-import { app, connect, disconnect, loadPreset, selectDevice, setMaster, write } from "../../src/lib/app.svelte";
+import { app, connect, disconnect, loadPreset, setMaster, write } from "../../src/lib/app.svelte";
 import { DemoTransport } from "../../src/lib/device/demo";
 import Mixer from "../../src/pages/Mixer.svelte";
 
@@ -136,10 +136,10 @@ describe("writes while a control is dragged (#55)", () => {
   it("the end of a drag goes to the device it was made on", async () => {
     write("gain.out.1", 100);
     write("gain.out.1", 105);
-    await selectDevice(2);
+    write("gain.out.1", 50, 2);
     await vi.advanceTimersByTimeAsync(500);
-    expect(sent("gain.out.1").map((l) => l.text.split(" ")[0])).toEqual(["set.1", "set.1"]);
-    expect(values("gain.out.1")).toEqual([100, 105]);
+    expect(sent("gain.out.1").map((l) => l.text.split(" ")[0])).toEqual(["set.1", "set.2", "set.1"]);
+    expect(values("gain.out.1")).toEqual([100, 50, 105]);
   });
 
   it("the end of a drag goes out before disconnecting", async () => {

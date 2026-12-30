@@ -2,13 +2,20 @@
   import { t, tx } from "../lib/i18n/index.svelte";
   import { explain } from "../lib/errors";
   import { saveFile } from "../lib/saveFile";
-  import { app, query, withSd, writeOnce } from "../lib/app.svelte";
+  import { allDevices, app, query as queryOf, withSd as withSdOf, writeOnce as writeTo } from "../lib/app.svelte";
   import { chipAt, ct7302Locked, decodeLog, exportState, errorName, es9018Locked, hardwareCheck, hex2, isEeprom, isPort, LOG_FILE, LOG_FILE_BIT,
     LOG_LEVELS, LOG_OLD, logModule, logText, parseDspBoot, parseRegister, parseScan, sdDelete, sdDownload, sdList,
     type LogRecord } from "../lib/device";
+  import DeviceTitle from "../components/DeviceTitle.svelte";
   import Icon from "../components/Icon.svelte";
 
-  const d = $derived(app.device);
+  let { dev = 1 }: { dev?: number } = $props();
+  const d = $derived(app.devices[dev]);
+  const query = (reg: string) => queryOf(reg, dev);
+  const writeOnce = (reg: string, v: number) => writeTo(reg, v, undefined, dev);
+  const withSd = <T,>(fn: Parameters<typeof withSdOf<T>>[0]) => withSdOf(fn, dev);
+  /** in the names of the files, where there is more than one Forge */
+  const which = $derived(allDevices().length > 1 ? `${dev}` : "");
   const port = $derived(isPort(d));
   const hw = $derived(hardwareCheck(d.features.hw));
 
@@ -95,7 +102,7 @@
   });
   const saveLog = () => logRun(t("diagnose.readingLog"), async () => {
     const b = await fetchLog();
-    saveFile(b.slice().buffer, `forge-log-${new Date().toISOString().slice(0, 10)}.bin`);
+    saveFile(b.slice().buffer, `forge${which}-log-${new Date().toISOString().slice(0, 10)}.bin`);
   });
   const clearLog = () => {
     if (!confirm(t("diagnose.deleteLogCardFORGE"))) return;
@@ -111,7 +118,7 @@
 
   /** the whole model as read from the device (#2) */
   function saveState() {
-    saveFile(exportState(app.device), `forge-zustand-${d.identity.model || "gerät"}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.json`, "application/json");
+    saveFile(exportState(app.devices[dev]), `forge${which}-zustand-${d.identity.model || "gerät"}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.json`, "application/json");
   }
 
   // port extension: set system.errors=0 empties the counters (the original only by a factory reset)
@@ -162,14 +169,24 @@
     return L.join("\n") + "\n";  // without the serial number: reports get attached to public issues
   }
   function download() {
-    saveFile(report(), `forge-diagnose-${new Date().toISOString().slice(0, 10)}.txt`, "text/plain");
+    saveFile(report(), `forge${which}-diagnose-${new Date().toISOString().slice(0, 10)}.txt`, "text/plain");
   }
 </script>
 
+<div>
+{#if allDevices()[0] === dev}
+  <header class="head">
+    <div>
+      <h2>{t("common.diagnostics")}</h2>
+      <p class="muted">{t("diagnose.stateChipsForge")}</p>
+    </div>
+  </header>
+{/if}
+</div>
 <header class="head">
   <div>
-    <h2>{t("common.diagnostics")}</h2>
-    <p class="muted">{t("diagnose.stateChipsForge")} {#if checked}{t("diagnose.asTime", { time: checked })}{/if}</p>
+    <DeviceTitle {dev} />
+    <p class="muted">{#if checked}{t("diagnose.asTime", { time: checked })}{/if}</p>
   </div>
   <div class="acts">
     <button onclick={refresh} disabled={busy}><Icon name="refresh" size={16} /> {busy ? t("diagnose.checking") : t("diagnose.checkAgain")}</button>

@@ -2,19 +2,19 @@
   // GALA (forge-dsp-firmware#71) inside its control block: the curve of the block's fields, what
   // the device applies now (system.kmh, read once a second while shown) and a test speed for the
   // command source (sent every second, the firmware falls back to 0 km/h after its timeout).
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { t, tk, tx } from "../lib/i18n/index.svelte";
   import { app, watchSpeed, writeOnce } from "../lib/app.svelte";
   import { galaBoost, galaFullAt, galaLimited, galaParams, GALA_BOOST_MAX, GALA_NONE, GALA_RAMP_MAX, gpsFeedView, type Modc } from "../lib/device";
   import { androidSettings, isAndroid, setAndroidSettings, type AndroidSettings } from "../lib/android";
 
-  let { m }: { m: Modc } = $props();
-  const limited = $derived(galaLimited(app.device));
+  let { m, dev = 1 }: { m: Modc; dev?: number } = $props();
+  const limited = $derived(galaLimited(app.devices[dev]));
   const p = $derived(galaParams(m, limited));
   // a block from before the limits may hold more than the firmware does with it
   const raw = $derived(galaParams(m, false));
   const over = $derived(raw.volMax > GALA_BOOST_MAX || raw.bassMax > GALA_BOOST_MAX || raw.ramp > GALA_RAMP_MAX);
-  const live = $derived(app.device.speed);
+  const live = $derived(app.devices[dev].speed);
   const dec = (n: number) => String(+n.toFixed(1)).replace(".", ",");
 
   // curve: 0..KMH km/h, 0..top dB
@@ -27,7 +27,7 @@
   const bassPath = $derived(p.bassSlope ? path((k) => galaBoost(p, k).bass) : "");
   const full = $derived(galaFullAt(p));
 
-  watchSpeed(true);
+  watchSpeed(true, untrack(() => dev));
   let testOn = $state(false);
   let testKmh = $state(80);
   let testErr = $state("");
@@ -47,10 +47,10 @@
   const timer = setInterval(async () => {
     if (android) aset = androidSettings();
     if (!testOn || app.status !== "online" || gpsOn) return;
-    testErr = await writeOnce("system.kmh", testKmh);
+    testErr = await writeOnce("system.kmh", testKmh, undefined, dev);
     if (testErr) testOn = false;
   }, 1000);
-  onDestroy(() => { watchSpeed(false); clearInterval(timer); });
+  onDestroy(() => { watchSpeed(false, dev); clearInterval(timer); });
 </script>
 
 <div class="gala" data-testid="gala">

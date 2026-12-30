@@ -17,7 +17,7 @@
   // The channels of every Forge in the chain (#30): dev and ch are the channel shown; lists that may hold
   // channels of several (overlay, copy) use one number, device * 100 + channel.
   const devs = $derived(allDevices());
-  let dev = $state(app.target);
+  let dev = $state(app.focus);
   const shown = $derived(devs.includes(dev) ? dev : devs[0]);
   const d = $derived(app.devices[shown]);
   const gid = (c: number, n = shown) => n * 100 + c;

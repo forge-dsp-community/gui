@@ -1,13 +1,13 @@
 <script lang="ts">
   import { t } from "../lib/i18n/index.svelte";
-  import { saveFile } from "../lib/saveFile";
-  import { allDevices, app, comparePreset, inName, loadPreset, outName, restoreTuning, saveTuningFile, reloadQuiet, writeAll } from "../lib/app.svelte";
-  import { compareRows, entriesToWrite, inPreset, parseCfg, restorable, stateToEntries, type CompareRow, type Entry } from "../lib/device";
+  import { allDevices, app, comparePreset, inName, loadPreset, outName, reloadQuiet, writeAll } from "../lib/app.svelte";
+  import { compareRows, inPreset, type CompareRow } from "../lib/device";
   import CompareTable from "../components/CompareTable.svelte";
+  import PresetFile from "../components/PresetFile.svelte";
 
   const d = $derived(app.device);
-  // the chain has one preset (#30): load, copy, erase and start act on every Forge. Comparison and files
-  // belong to the one chosen in the header.
+  // the chain has one preset (#30): load, copy, erase, start and the comparison act on every Forge;
+  // a tuning file belongs to one.
   const devs = $derived(allDevices());
   const count = $derived(Math.min(...devs.map((n) => app.devices[n].identity.presets || 4)));
   const loaded = $derived(devs.every((n) => app.devices[n].preset.loaded === d.preset.loaded) ? d.preset.loaded : null);
@@ -57,55 +57,20 @@
   });
 
   // --- compare (#24) ------------------------------------------------------------------------
-  const names = { out: outName, in: inName };
-  let cmp = $state<{ title: string; a: string; b: string; rows: CompareRow[] } | null>(null);
-  const compare = (n: number) => run(t("presets.comparingAB", { a: d.preset.loaded! + 1, b: n + 1 }), async () => {
-    const a = d.preset.loaded!;
+  let cmp = $state<{ title: string; a: string; b: string; rows: CompareRow[] }[]>([]);
+  const compared = (n: number) => devs.filter((x) => app.devices[x].preset.loaded !== null && app.devices[x].preset.loaded !== n);
+  const compare = (n: number) => run(t("presets.comparingAB", { a: app.devices[compared(n)[0]].preset.loaded! + 1, b: n + 1 }), async () => {
+    const a = app.devices[compared(n)[0]].preset.loaded!;
     if (!app.demo && !confirm(t("presets.compareConfirm", { a: a + 1, b: n + 1 }))) return;
-    cmp = null;
-    const r = await comparePreset(n);
-    if (r.back) return t("presets.compareBackFailed", { a: a + 1, err: r.err });
-    if (r.err) return t("presets.compareFailed", { err: r.err });
-    cmp = { title: t("presets.presetsAB", { a: a + 1, b: n + 1 }), a: t("presets.presetN", { n: a + 1 }), b: t("presets.presetN", { n: n + 1 }),
-      rows: compareRows(r.a, r.b, d, names, inPreset) };
-  });
-  let showFileDiff = $state(false);
-  // only what the file sets: a restore leaves the other registers as they are
-  const fileRows = $derived.by(() => {
-    if (!file || !showFileDiff) return [];
-    const regs = new Set(file.entries.map(([r]) => r));
-    return compareRows(stateToEntries(d), file.entries, d, names, (r) => regs.has(r));
-  });
-
-  // --- file ---------------------------------------------------------------------------------
-  const save = saveTuningFile;
-
-  let file = $state<{ name: string; model: string | null; entries: Entry[]; todo: Entry[]; refused: number } | null>(null);
-  let progress = $state<{ done: number; total: number } | null>(null);
-  async function pick(e: Event) {
-    const f = (e.currentTarget as HTMLInputElement).files?.[0];
-    (e.currentTarget as HTMLInputElement).value = "";
-    if (!f) return;
-    const { model, entries } = parseCfg(await f.text());
-    const ok = entries.filter(([r]) => restorable(r));
-    file = { name: f.name, model, entries: ok, todo: entriesToWrite(ok, d), refused: entries.length - ok.length };
-    showFileDiff = false;
-    note = "";
-  }
-  const modelFits = $derived(!file || !file.model || file.model === d.identity.model);
-  const restore = () => run("Schreibe Abstimmung …", async () => {
-    if (!file) return;
-    const todo = file.todo, n = todo.length;
-    progress = { done: 0, total: n };
-    let errors: number, muted: boolean;
-    try {
-      ({ bad: errors, muted } = await restoreTuning(todo, (done) => { if (progress) progress.done = done; }));
-    } finally {
-      progress = null;
+    cmp = [];
+    for (const x of compared(n)) {
+      const s = app.devices[x], from = s.preset.loaded!, r = await comparePreset(n, x);
+      if (r.back) return t("presets.compareBackFailed", { a: from + 1, err: r.err });
+      if (r.err) return t("presets.compareFailed", { err: r.err });
+      const names = { out: (c: number) => outName(c, s), in: (c: number) => inName(c, s) };
+      cmp.push({ title: (devs.length > 1 ? `${t("app.chainName", { n: x })}: ` : "") + t("presets.presetsAB", { a: from + 1, b: n + 1 }),
+        a: t("presets.presetN", { n: from + 1 }), b: t("presets.presetN", { n: n + 1 }), rows: compareRows(r.a, r.b, s, names, inPreset) });
     }
-    file = null;
-    if (muted) return t("presets.restoreMuted", { ok: n - errors, n, bad: errors });
-    return errors ? t("presets.okNValuesWritten", { ok: n - errors, n, bad: errors }) : t("presets.nValuesWritten", { n });
   });
 </script>
 
@@ -117,12 +82,11 @@
 </header>
 
 {#if busy || note}
-  <div class="panel msg" class:busy={!!busy} role="status">{busy || note}
-    {#if progress}<progress value={progress.done} max={progress.total}></progress>{/if}</div>
+  <div class="panel msg" class:busy={!!busy} role="status">{busy || note}</div>
 {/if}
 
 {#if devs.length > 1}
-  <p class="muted chain">{t("presets.chain", { model: `${app.target}: ${d.identity.model || "?"}` })}</p>
+  <p class="muted chain">{t("presets.chain")}</p>
   {#if loaded === null}
     <div class="panel msg differ" role="alert" data-testid="presets-differ">{t("presets.differ", { list: devs.map((n) => t("presets.differEntry", { n, p: app.devices[n].preset.loaded !== null ? app.devices[n].preset.loaded! + 1 : "–" })).join(", ") })}</div>
   {/if}
@@ -144,7 +108,7 @@
         {:else}
           <button class="primary" disabled={!!busy} onclick={() => load(n)}>{t("common.load")}</button>
           <button disabled={!!busy || loaded === null} title={t("presets.copyLoadedPresetHere")} onclick={() => copy(n)}>{t("presets.copyHere")}</button>
-          <button disabled={!!busy || d.preset.loaded === null || d.preset.loaded === n} title={t("presets.compareTitle")} onclick={() => compare(n)}>{t("presets.compare")}</button>
+          <button disabled={!!busy || !compared(n).length} title={t("presets.compareTitle")} onclick={() => compare(n)}>{t("presets.compare")}</button>
         {/if}
         <button class="ghost danger" disabled={!!busy} onclick={() => erase(n)}>{t("presets.erase")}</button>
       </div>
@@ -152,39 +116,14 @@
   {/each}
 </div>
 
-{#if cmp}
-  <section class="panel box"><CompareTable title={cmp.title} a={cmp.a} b={cmp.b} rows={cmp.rows} onclose={() => (cmp = null)} /></section>
-{/if}
+{#each cmp as c}
+  <section class="panel box"><CompareTable title={c.title} a={c.a} b={c.b} rows={c.rows} onclose={() => (cmp = cmp.filter((x) => x !== c))} /></section>
+{/each}
 
 <section class="panel box">
   <h3>{t("presets.tuningAsFile")}</h3>
   <p class="muted">{t("presets.savesLoadedPresetMixer")}</p>
-  <div class="btns">
-    <button onclick={save} disabled={!!busy}>{t("presets.saveAsFile")}</button>
-    <label class="filebtn" class:disabled={!!busy}>{t("presets.loadFile")}<input type="file" accept=".cfg,.txt" onchange={pick} disabled={!!busy} /></label>
-  </div>
-  {#if file}
-    <div class="restore">
-      <p><strong>{file.name}</strong>{#if file.model} {t("presets.for")} <span class="num">{file.model}</span>{/if}:
-        {t("presets.nValuesMThem", { n: file.entries.length, m: file.todo.length })}
-        {#if file.refused}<span class="warn">{t("presets.nLinesOtherCommands", { n: file.refused })}</span>{/if}</p>
-      {#if !modelFits}
-        <p class="warn">{t("presets.fileBConnectedIt", { a: file.model ?? "", b: d.identity.model })}</p>
-      {:else if file.todo.length}
-        <p class="muted">{t("presets.itWrittenIntoLoaded", { n: loaded !== null ? loaded + 1 : "" })}</p>
-        <div class="btns">
-          <button class="primary" disabled={!!busy} onclick={restore}>{t("presets.writeNValues", { n: file.todo.length })}</button>
-          <button disabled={!!busy} onclick={() => (showFileDiff = !showFileDiff)} aria-pressed={showFileDiff}>{t("presets.showDifferences")}</button>
-          <button disabled={!!busy} onclick={() => (file = null)}>{t("common.cancel")}</button>
-        </div>
-        {#if showFileDiff}
-          <CompareTable title={t("presets.deviceAgainstFile", { name: file.name })} a={t("presets.device")} b={t("presets.file")} rows={fileRows} />
-        {/if}
-      {:else}
-        <p class="muted">{t("presets.deviceAlreadyHasExactly")}</p>
-      {/if}
-    </div>
-  {/if}
+  {#each devs as n (n)}<PresetFile dev={n} {busy} {run} />{/each}
 </section>
 
 <style>
@@ -193,7 +132,6 @@
   .head { margin-bottom: 1rem; }
   .msg { padding: .6rem 1rem; margin-bottom: .75rem; display: grid; gap: .4rem; }
   .msg.busy { border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
-  progress { width: 100%; accent-color: var(--accent); }
   .cards { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); margin-bottom: .75rem; }
   .card { padding: .9rem 1rem; display: grid; gap: .8rem; }
   .card.on { border-color: color-mix(in srgb, var(--accent) 60%, transparent); background: color-mix(in srgb, var(--accent) 8%, var(--panel)); }
@@ -205,10 +143,4 @@
   .btns { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
   .danger { color: var(--err); margin-left: auto; }
   .box { padding: .9rem 1rem; display: grid; gap: .7rem; }
-  .filebtn { padding: .42rem .85rem; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--raised); cursor: pointer; }
-  .filebtn.disabled { opacity: .45; cursor: default; }
-  .filebtn input { position: absolute; width: 1px; height: 1px; opacity: 0; }
-  .filebtn:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .restore { border-top: 1px solid var(--line); padding-top: .7rem; display: grid; gap: .5rem; }
-  .warn { color: var(--warn); }
 </style>

@@ -4,7 +4,8 @@
   import { app, outName, setPoolLengths } from "../lib/app.svelte";
   import { checkLengths, freeOf, lastUsed, lostBands, poolCores, type PoolCore } from "../lib/device";
 
-  let { colorOf, current, busy = $bindable(""), onapplied }: {
+  let { dev, colorOf, current, busy = $bindable(""), onapplied }: {
+    dev: number;
     colorOf: (ch: number) => string;
     /** channel shown on the page, highlighted */
     current: number;
@@ -12,11 +13,11 @@
     onapplied?: () => void;
   } = $props();
 
-  const d = $derived(app.device);
+  const d = $derived(app.devices[dev]);
   // outputs in ascending order, the signal sums always last
   const firstCh = (k: PoolCore) => Math.min(...k.channels.map((c) => (c.ch > 30 ? 100 + c.ch : c.ch)));
   const cores = $derived(poolCores(d).sort((a, b) => firstCh(a) - firstCh(b)));
-  const name = (ch: number) => (ch === 35 ? t("common.sumA") : ch === 36 ? t("common.sumB") : outName(ch));
+  const name = (ch: number) => (ch === 35 ? t("common.sumA") : ch === 36 ? t("common.sumB") : outName(ch, d));
   const coreName = (k: PoolCore) => {
     const chs = k.channels.map((c) => c.ch).filter((c) => c < 30);
     return chs.length ? t("ui.coreKOutputsB", { k: k.core, a: Math.min(...chs), b: Math.max(...chs) }) : t("ui.coreKSumsAB", { k: k.core });
@@ -85,7 +86,7 @@
       "\n\n" + t("ui.forgeRestartsAbout40"))) return;
     error = "";
     busy = "…";
-    error = await setPoolLengths(k.core, l, (t) => (busy = t));
+    error = await setPoolLengths(k.core, l, (t) => (busy = t), dev);
     busy = "";
     if (!error) { delete edit[k.core]; onapplied?.(); }
   }

@@ -12,7 +12,7 @@ import { openSim, simFlavours } from "./transport/sim";
 import { openWebSocket } from "./transport/websocket";
 import { t } from "./i18n/index.svelte";
 import { history, historyAttach, historyReset, historyTouch, redo, undo, type HistoryIo } from "./history.svelte";
-import { applyAnswer, emptyState, inputDefaultName, inputShortName, isPort, parseKeyInfo, masterOf, browserCache, readDevice, readGaps, readRegister, readDeviceCached, STATUS_REGS, type DeviceState, type ReadProgress,
+import { applyAnswer, emptyModc, emptyState, forwarded, planForward, inputDefaultName, inputShortName, isPort, parseKeyInfo, masterOf, browserCache, readDevice, readGaps, readRegister, readDeviceCached, STATUS_REGS, type DeviceState, type ReadProgress,
   type SdLink, modcWrites, type Modc } from "./device";
 import { DemoTransport, demoPreset, demoState } from "./device/demo";
 import { restoreOrder, stateToEntries, toCfg, type Entry } from "./device/tuning";
@@ -61,9 +61,11 @@ export const app = $state({
   bootWait: false,
   /** another Forge of the chain is being read for the first time */
   readingChain: 0,
-  /** the devices of the RS485 chain (#15): 1 = the one at this port; and the one shown */
+  /** the devices of the RS485 chain (#15): 1 = the one at this port, which is the target of everything without a device */
   chain: [] as { n: number; model: string }[],
   target: 1,
+  /** the Forge whose part of a page was opened last from the overview (#30) */
+  focus: 1,
   /** the Forge was left silent: a comparison or a tuning file did not get to its end (gui#57) */
   silent: null as Hold | null,
 });
@@ -398,25 +400,25 @@ async function presetAnswers(c: ForgeClient, dev: number, n: number) {
  * preset n is loaded, read and the loaded one loaded again. Both as register entries.
  * back: the loaded preset could not be loaded again (the device now runs preset n).
  */
-export async function comparePreset(n: number): Promise<{ a: Entry[]; b: Entry[]; err: string; back: boolean }> {
-  const a = stateToEntries(app.device), was = app.device.preset.loaded;
+export async function comparePreset(n: number, dev = app.target): Promise<{ a: Entry[]; b: Entry[]; err: string; back: boolean }> {
+  const a = stateToEntries(app.devices[dev]), was = app.devices[dev].preset.loaded;
   if (app.demo) return { a, b: stateToEntries(demoPreset(n)), err: "", back: false };
   if (was === null || was === n) return { a, b: a, err: "", back: false };
-  const only = [app.target];   // the others go on playing
+  const only = [dev];   // the others go on playing
   if (app.silent) return { a, b: [], err: t("app.silentFirst"), back: false };   // it would end with sound
   keepHistory = true;
   const release = holdPort();
-  await silence({ what: "compare", preset: was, other: n });   // the other preset is read, not heard (gui#57)
+  await silence({ what: "compare", preset: was, other: n }, dev);   // the other preset is read, not heard (gui#57)
   try {
     let err = await loadPreset(n, only).catch((e) => explain(e));
     if (err) return { a, b: [], err, back: false };
-    const b = stateToEntries(app.device);
+    const b = stateToEntries(app.devices[dev]);
     err = await loadPreset(was, only).catch((e) => explain(e));
     if (err) err = await loadPreset(was, only).catch((e) => explain(e));   // once more: the wrong preset must not stay
     return { a, b, err, back: !!err };
   } finally {
     keepHistory = false;
-    await soundOn();
+    await soundOn(dev);
     release();
   }
 }
@@ -426,9 +428,9 @@ export async function comparePreset(n: number): Promise<{ a: Entry[]; b: Entry[]
  * changes: system.cfg.change=on, as the original GUI does. The Forge stays silent when the connection is lost
  * meanwhile (a restart ends it, the firmware by itself only after about half an hour), so it is remembered.
  */
-async function silence(h: Omit<Hold, "key" | "at">) {
-  keepHold({ ...h, key: app.device.identity.keyInfo ?? "", at: Date.now() });
-  await writeRaw("system.cfg.change", "on");
+async function silence(h: Omit<Hold, "key" | "at">, dev: number) {
+  keepHold({ ...h, key: app.devices[dev].identity.keyInfo ?? "", at: Date.now() });
+  await writeRaw("system.cfg.change", "on", dev);
 }
 /** the end of silence(): sound again after about a second. Not reached: app.silent says so on every page */
 async function soundOn(dev = app.target): Promise<string> {
@@ -473,27 +475,27 @@ export function forgetSilence() { keepHold(null); app.silent = null; }
  * instead of getting the mutes of the file: a speaker could be without its crossover. Reads everything
  * again. bad: entries not written; muted: the outputs were muted for that.
  */
-export async function restoreTuning(todo: Entry[], step: (done: number) => void): Promise<{ bad: number; muted: boolean }> {
+export async function restoreTuning(todo: Entry[], step: (done: number) => void, dev = app.target): Promise<{ bad: number; muted: boolean }> {
   if (!client) throw new Error(t("common.notConnected"));
   flushWrites();
   const release = holdPort();
   try {
-    await silence({ what: "restore" });
+    await silence({ what: "restore" }, dev);
     const [mutes, values] = [todo.filter(([r]) => r.startsWith("mute.")), restoreOrder(todo.filter(([r]) => !r.startsWith("mute.")))];
     let failed: Entry[] = [], done = 0;
-    for (const e of values) { if (await writeRaw(...e)) failed.push(e); step(++done); }
+    for (const e of values) { if (await writeRaw(...e, dev)) failed.push(e); step(++done); }
     const again = failed;
     failed = [];
-    for (const e of again) if (await writeRaw(...e)) failed.push(e);
+    for (const e of again) if (await writeRaw(...e, dev)) failed.push(e);
     let bad = failed.length;
     const muted = bad > 0;
-    if (muted) for (let ch = 1; ch <= app.device.mute.length; ch++) await writeRaw(`mute.out.${ch}`, "1");
-    else for (const e of mutes) { if ((await writeRaw(...e)) && (await writeRaw(...e))) bad++; step(++done); }
+    if (muted) for (let ch = 1; ch <= app.devices[dev].mute.length; ch++) await writeRaw(`mute.out.${ch}`, "1", dev);
+    else for (const e of mutes) { if ((await writeRaw(...e, dev)) && (await writeRaw(...e, dev))) bad++; step(++done); }
     return { bad, muted };
   } finally {
-    await soundOn();
+    await soundOn(dev);
     release();
-    await reloadQuiet().catch((e) => { app.error = explain(e); });   // the page stays, and with it the result
+    await reloadQuiet(dev).catch((e) => { app.error = explain(e); });   // the page stays, and with it the result
   }
 }
 
@@ -519,13 +521,14 @@ export function muteAll() {
     want.forEach((v, i) => { if (d.mute[i] !== v) { d.mute[i] = v; write(`mute.out.${i + 1}`, v, n); } });
   }
 }
-/** the loaded preset as a tuning file (.cfg of the original GUI) */
-export function saveTuningFile() {
-  const d = app.device, loaded = d.preset.loaded;
+/** the loaded preset as a tuning file (.cfg of the original GUI); in a chain a file per Forge */
+export function saveTuningFile(dev?: number) {
+  if (dev === undefined) { for (const n of allDevices()) saveTuningFile(n); return; }
+  const d = app.devices[dev], loaded = d.preset.loaded;
   const cfg = toCfg(d.identity.model, stateToEntries(d), [
     `Forge DSP ${d.identity.model}, Preset ${loaded !== null ? loaded + 1 : "?"}, ${new Date().toISOString().slice(0, 16)}`,
     `forge-dsp-gui-ng ${__APP_VERSION__} (${__APP_COMMIT__})`]);
-  saveFile(cfg, `forge-${d.identity.model}-preset${loaded !== null ? loaded + 1 : ""}-${new Date().toISOString().slice(0, 10)}.cfg`, "text/plain");
+  saveFile(cfg, `forge${app.chain.length > 1 ? dev : ""}-${d.identity.model}-preset${loaded !== null ? loaded + 1 : ""}-${new Date().toISOString().slice(0, 10)}.cfg`, "text/plain");
 }
 
 // --- undo / redo (#24) ----------------------------------------------------------------------------
@@ -587,9 +590,22 @@ export async function usbSlow() {
   usbBaud = 38400;
 }
 /** after the Forge restarted by itself (backup restored, …): it comes back at 38400; read it again */
-export async function afterRestart() {
+export async function afterRestart(dev = 1) {
   const tr = transport, c = client;
   if (!tr || !c || app.demo) return;
+  if (dev > 1) {   // behind the slave port: the line to the first Forge stays as it is (#30)
+    const release = holdPort();
+    try {
+      await new Promise((r) => setTimeout(r, 4000));
+      for (let i = 0; i < 40 && !(await query("system.firmware", dev)).some((a) => a.kind === "get"); i++) await new Promise((r) => setTimeout(r, 1000));
+      await reloadQuiet(dev);
+    } catch (e) {
+      app.error = explain(e);
+    } finally {
+      release();
+    }
+    return;
+  }
   app.status = "reading";
   if (usbBaud !== 38400 && tr.setBaud) { await tr.setBaud(38400); usbBaud = 38400; c.quietMs = isAndroid() ? 400 : 200; }
   await new Promise((r) => setTimeout(r, 4000));
@@ -707,23 +723,6 @@ function chainLost(n: number) {
   for (const [key, s] of [...slots]) if (s.dev >= n) { clearTimeout(s.timer); slots.delete(key); app.writing--; }
   historyReset();
   app.error = t("app.chainLost", { n });
-}
-/** show another device of the chain on the pages that show one */
-export async function selectDevice(n: number) {
-  if (!client || n === app.target || app.exclusive) return;
-  flushWrites();
-  const known = !!app.devices[n];
-  if (!known) app.devices[n] = emptyState();
-  client.target = n as Dev;
-  app.target = n;
-  if (app.page === "firmware" && n !== 1) app.page = isAndroid() ? "car" : "overview";
-  if (known) return;
-  try {
-    await readAgain(false);
-    loadInNames();
-  } catch (e) {
-    app.error = explain(e);
-  }
 }
 
 // --- bootloader (#17) -----------------------------------------------------------------------------
@@ -921,6 +920,37 @@ export function chainMaster(): { dev: number; value: number | undefined; off: { 
     .map((x) => ({ dev: x.dev, value: x.value ?? null })) };
 }
 
+/** pairs of neighbours in the chain where the master of the first does not reach the second by itself:
+ *  a rotary encoder or remote at the first would move only the first (#30) */
+export const notForwarded = (): [number, number][] => {
+  const devs = allDevices();
+  return devs.slice(1).map((b, i): [number, number] => [devs[i], b]).filter(([a, b], i, all) =>
+    (masterOf(app.devices[a]) || all.slice(0, i).some(([x]) => masterOf(app.devices[x]))) && !forwarded(app.devices[a], app.devices[b]));
+};
+/** sets up the control blocks that hand the master on (device/forward.ts); returns the error text or "" */
+export async function forwardMaster(): Promise<string> {
+  for (const [a, b] of notForwarded()) {
+    const from = app.devices[a], to = app.devices[b], plan = planForward(from, to), master = masterOf(from);
+    if (!plan || !master) return t("modc.fwNoRoom");
+    if (from.events[master.odd] === undefined) await readMaster(a);
+    const value = [from.events[master.odd], from.events[master.even]];
+    if (value.some((v) => v === undefined)) return t("common.noAnswer");
+    // first the values, then what listens to them: the second never jumps to full level
+    for (const [i, e] of plan.events.entries()) {
+      const err = await writeOnce(`event.${e}.value`, value[i], undefined, b);
+      if (err) return `${devPrefix(b)}${err}`;
+      to.events[e] = value[i];
+    }
+    for (const [dev, x] of [[b, plan.volume], [a, plan.sync]] as const) {
+      const d = app.devices[dev], before = structuredClone($state.snapshot(d.modc[x.n]) ?? emptyModc());
+      d.modc[x.n] = x.block;
+      const err = await sendModc(x.n, before, dev);
+      if (err) { d.modc[x.n] = before; return `${devPrefix(dev)}${err}`; }
+    }
+  }
+  return "";
+}
+
 /** one read for a page (diagnostics); answers also go into the model */
 export async function query(reg: string, dev = app.target): Promise<Answer[]> {
   if (!client) return [];
@@ -1061,8 +1091,15 @@ let sdBusy = false;
  * Runs a transfer with the card exclusively: no status reads in between, blocks not in the
  * console. fn gets the link to the device.
  */
-export async function withSd<T>(fn: (l: SdLink) => Promise<T>): Promise<T> {
-  const c = client;
+export function withSd<T>(fn: (l: SdLink) => Promise<T>, dev = app.target): Promise<T> {
+  // the cards of several Forges share the line: one after the other
+  const run = sdQueue.then(() => sdTransfer(fn, dev));
+  sdQueue = run.catch(() => undefined);
+  return run;
+}
+let sdQueue: Promise<unknown> = Promise.resolve();
+async function sdTransfer<T>(fn: (l: SdLink) => Promise<T>, dev: number): Promise<T> {
+  const c = client?.at(dev as Dev);
   if (!c) throw new Error(t("common.notConnected"));
   const link: SdLink = {
     get: (reg) => c.get(reg),
@@ -1095,10 +1132,10 @@ export async function sendRaw(line: string) {
 }
 
 /** block n of the control blocks after a change from `before` (see modcWrites); "" = ok */
-export async function sendModc(n: number, before: Modc): Promise<string> {
-  const total = app.device.identity.modcBlocks || 32;
+export async function sendModc(n: number, before: Modc, dev = app.target): Promise<string> {
+  const d = app.devices[dev], total = d.identity.modcBlocks || 32;
   let err = "";
-  for (const [reg, text] of modcWrites(n, total, before, app.device.modc[n])) err = (await writeRaw(reg, text)) || err;
+  for (const [reg, text] of modcWrites(n, total, before, d.modc[n])) err = (await writeRaw(reg, text, dev)) || err;
   if (n !== total) historyTouch();
   if (isAndroid()) androidRefreshMaster();   // the volume block may have changed (#29)
   return err;
@@ -1235,8 +1272,8 @@ function isPollLine(text: string) {
 }
 
 /** GALA (#71): the device page reads system.kmh once a second while it is shown */
-let speedWatch = false;
-export function watchSpeed(on: boolean) { speedWatch = on; }
+const speedWatch = new Set<number>();
+export function watchSpeed(on: boolean, dev = app.target) { if (on) speedWatch.add(dev); else speedWatch.delete(dev); }
 
 /** Levels are read only while something shows them. Inputs (system.vu): the header meter on inputs
  *  (or without output levels), the overview. Outputs (system.vu.out): the header meter on outputs,
@@ -1263,7 +1300,7 @@ async function poll() {
     if (d.vuOut !== null && users("out")) add("system.vu.out");
     // the level at the tap of the S/PDIF output (forge-dsp-firmware#91): its section in the device settings
     if (d.vuSpdif !== null && users("spdif")) add("system.vu.spdif");
-    if (speedWatch && dev === app.target && tick % 5 === 0) add("system.kmh");
+    if (speedWatch.has(dev) && tick % 5 === 0) add("system.kmh");
     if (tick % STATUS_EVERY === 0) {
       for (const r of STATUS_REGS) if (!r.port || isPort(d)) add(r.reg, true);
       for (const r of masterRegs(dev)) add(r, true);  // a rotary encoder or the IR remote may have moved it
@@ -1277,7 +1314,8 @@ async function poll() {
     for (const { dev, reg, status } of jobs) {
       if (client !== c || app.writing > 0 || app.exclusive) break;
       const d = app.devices[dev];
-      if (!d || quiet.has(dev)) continue;
+      // those behind a Forge that does not answer cannot be reached; one that restarts is waited for
+      if (!d || [...quiet, ...restarting].some((n) => n <= dev)) continue;
       try {
         for (const a of await c.at(dev as Dev).get(reg)) applyAnswer(d, a);
         silentRounds[dev] = 0;
@@ -1291,6 +1329,12 @@ async function poll() {
     polling = false;
     pollRegs = [];
   }
+}
+/** a Forge restarts for a while and does not answer (factory reset): not taken for lost. Returns the end of it. */
+const restarting = new Set<number>();
+export function awaitRestart(dev: number): () => void {
+  restarting.add(dev);
+  return () => { restarting.delete(dev); };
 }
 /** status rounds in a row without an answer, by device: a preset load takes less than two */
 const silentRounds: Record<number, number> = {};

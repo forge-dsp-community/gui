@@ -3,7 +3,7 @@
   import { t, tx } from "../lib/i18n/index.svelte";
   import { explain } from "../lib/errors";
   import { saveFile } from "../lib/saveFile";
-  import { app, bootReadDone, leaveBootloader, usbFast, usbSlow, query, reload, updateAccess, waitForBootloader, withSd, type BootWaitState, holdPort } from "../lib/app.svelte";
+  import { allDevices, app, bootReadDone, leaveBootloader, usbFast, usbSlow, query, reload, updateAccess, waitForBootloader, withSd, type BootWaitState, holdPort } from "../lib/app.svelte";
   import { backupInfo, freeSlot, isPort, parseScan, sdBackup, sdList, sdState, type BackupInfo } from "../lib/device";
   import { describeFlash } from "../lib/boot/identify";
   import { isNative } from "../lib/native";
@@ -247,6 +247,13 @@
   </div>
 </header>
 
+{#if allDevices().length > 1 && !boot}
+  <section class="panel box chain" data-testid="firmware-chain">
+    <dl>{#each allDevices() as n (n)}{@const x = app.devices[n].identity}
+      <dt>{t("app.chainEntry", { n, model: x.model || "?" })}</dt><dd class="num">{x.port ? `Port ${x.port}` : x.firmware ? `${t("firmware.original")} ${x.firmware}` : "–"}</dd>{/each}</dl>
+    <p class="muted small">{t("firmware.onlyFirstDevice")}</p>
+  </section>
+{/if}
 <div class="cols">
   <section class="panel box">
     <h3>{t("firmware.device")}</h3>
@@ -294,8 +301,6 @@
         {/if}
         <div class="btns"><button class="ghost" onclick={() => flow?.abort.abort()}>{t("common.cancel")}</button></div>
       </div>
-    {:else if app.target !== 1}
-      <p class="muted">{t("firmware.onlyFirstDevice")}</p>
     {:else if !usb}
       <p class="muted">{t("firmware.updateWorksOnlyOver")}</p>
     {:else}
@@ -386,6 +391,7 @@
 </div>
 
 <style>
+  .chain { margin-bottom: .75rem; }
   .head { margin-bottom: 1rem; }
   .cols { display: grid; gap: .75rem; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); align-items: start; }
   .box { padding: .9rem 1rem; display: grid; gap: .7rem; }

@@ -1,13 +1,17 @@
 <script lang="ts">
   import { t, tx } from "../lib/i18n/index.svelte";
-  import { app, outName, sendModc } from "../lib/app.svelte";
+  import { allDevices, app, outName as nameOf, sendModc as sendTo } from "../lib/app.svelte";
   import { availableTypes, copyModc, DEVICE_TYPES, emptyModc, eventOptions, modcName, modcText, modcType, onDevicePage, staleSpdifEvents, typeFields, type Modc } from "../lib/device";
   import Icon from "../components/Icon.svelte";
   import ModcFields from "../components/ModcFields.svelte";
+  import DeviceTitle from "../components/DeviceTitle.svelte";
+  import ForwardMaster from "../components/ForwardMaster.svelte";
   import GalaPanel from "../components/GalaPanel.svelte";
   import { GALA_TYPE, LOUDNESS_TYPE, loudnessBusy, loudnessChannels, loudnessSlots } from "../lib/device";
 
-  const d = $derived(app.device);
+  let { dev = 1 }: { dev?: number } = $props();
+  const d = $derived(app.devices[dev]);
+  const outName = (ch: number) => nameOf(ch, d), sendModc = (n: number, before: Modc) => sendTo(n, before, dev);
   const total = $derived(d.identity.modcBlocks || 32);
   const inUse = $derived(Object.keys(d.modc).map(Number).filter((n) => d.modc[n].type !== 0));
   // the blocks of the device settings (#26) are set there, in words
@@ -78,11 +82,21 @@
   }
 </script>
 
+<div>
+{#if allDevices()[0] === dev}
+  <header class="head">
+    <div>
+      <h2>{t("common.controlBlocks")}</h2>
+      <p class="muted">{t("modc.blocksLinkEventsButtons")}</p>
+    </div>
+  </header>
+  <ForwardMaster />
+{/if}
+</div>
 <header class="head">
   <div>
-    <h2>{t("common.controlBlocks")}</h2>
-    <p class="muted">{t("modc.blocksLinkEventsButtons")}
-      {t("modc.nMUse", { n: inUse.length, m: total })}</p>
+    <DeviceTitle {dev} />
+    <p class="muted">{t("modc.nMUse", { n: inUse.length, m: total })}</p>
     {#if inUse.length > used.length}<p class="muted small">{t("modc.moreOnDevicePage", { n: inUse.length - used.length })}
       <button class="linkish" onclick={() => (app.page = "device")}>{t("device.title")}</button></p>{/if}
   </div>
@@ -134,7 +148,7 @@
 
       {#if fields && !raw}
         <ModcFields {m} {fields} {events} {change} />
-        {#if m.type === GALA_TYPE}{#key sel}<GalaPanel {m} />{/key}{/if}
+        {#if m.type === GALA_TYPE}{#key sel}<GalaPanel {m} {dev} />{/key}{/if}
       {:else}
         {#each [["events", t("common.event")], ["sets", "Set"], ["flags", "Flag"]] as const as [of, name]}
           <div class="group">
