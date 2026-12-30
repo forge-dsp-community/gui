@@ -1,5 +1,5 @@
 /*
- * Forge DSP bridge for an ESP32 at the RS485 master/slave port of a Forge DSP.
+ * Forge DSP bridge for an ESP32 at the RS485 master port (socket 1) of a Forge DSP.
  *  - WLAN access point (and optionally a station in an existing WLAN)
  *  - GET /          the web app (gzip, embedded in the firmware)
  *  - GET /api/info  {"bridge":"forge-dsp",...}: lets the app detect the bridge

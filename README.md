@@ -67,6 +67,7 @@ npm run e2e         # Playwright: dist/ im Browser gegen den Simulator (vorher b
 
 cd esp32
 pio run             # Firmware, bettet ../dist/index.html.gz ein (ohne Build: Platzhalterseite)
+                    # ESP32-S3: bei jedem Aufruf -e esp32-s3-devkitc-1 anhängen
 pio run -t upload   # flashen
 pio run -t menuconfig   # WLAN-Name/-Passwort, UART-Pins, Baudrate ("Forge bridge")
 ```
@@ -135,6 +136,9 @@ Zwei Funktionen nur in der Android-App (Details in [docs/android-camilladsp-gala
   `set system.kmh` jede Sekunde bzw. in der halben Zeitüberschreitung des Blocks, nur an einen GALA-Block mit Quelle
   „Befehl“. Ohne Fix sendet er nichts, der Forge fällt nach der Zeitüberschreitung auf 0 km/h. Die Standortberechtigung
   fragt die App erst beim Einschalten.
+
+Der ESP32 hängt an **Buchse 1 („Master“)** des Forge, bei ausgeschaltetem IR-Empfänger; Verdrahtung in
+[docs/hardware-esp32.md](docs/hardware-esp32.md).
 
 Der ESP32 öffnet standardmäßig das WLAN `forge-dsp` (Passwort `forge-dsp-setup`, bitte in menuconfig ändern), die App liegt unter http://192.168.4.1/. Optional tritt er zusätzlich einem bestehenden WLAN bei.
 
