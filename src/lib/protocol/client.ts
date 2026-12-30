@@ -23,6 +23,8 @@ export class ForgeClient {
   onAnswer(fn: (a: Answer) => void) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
   /** requests in a row that got no line at all (reset by any answer): the line may be at another rate */
   misses = 0;
+  /** lines so far that are no answer of the protocol: disturbed on the way */
+  garbled = 0;
   private missListeners = new Set<(n: number) => void>();
   onMiss(fn: (n: number) => void) { this.missListeners.add(fn); return () => this.missListeners.delete(fn); }
   onRaw(fn: (line: string, dir: "rx" | "tx") => void) { this.rawListeners.add(fn); return () => this.rawListeners.delete(fn); }
@@ -37,7 +39,7 @@ export class ForgeClient {
   private onLine(line: string) {
     for (const f of this.rawListeners) f(line, "rx");
     const a = parseAnswer(line);
-    if (!a) return;
+    if (!a) { if (line.trim()) this.garbled++; return; }
     this.misses = 0;
     // an answer of another device of the chain (or an event) does not end the request
     if (this.pending && a.kind !== "event" && (this.pending.device === null || a.device === this.pending.device)) this.pending.fn(a);
