@@ -2,9 +2,9 @@
   import { t, tk, tx } from "../lib/i18n/index.svelte";
   import { pageKeys } from "../lib/keys.svelte";
   import { tick, untrack } from "svelte";
-  import { chainHidden, spdifFromDsp, app, outName, setPoolLengths, write } from "../lib/app.svelte";
+  import { allDevices, app, chainHidden, chNumber, outName, setPoolLengths, spdifFromDsp, write } from "../lib/app.svelte";
   import { channelColor } from "../lib/channelColors";
-  import { isPort, limitsOf, loudnessReserved, planCopy, poolOf, proposeGrow, rawToDb, sumsActiveAnywhere, type Biquad } from "../lib/device";
+  import { isPort, limitsOf, loudnessReserved, planCopy, poolOf, proposeGrow, rawToDb, sumsActiveAnywhere, type Biquad, type DeviceState } from "../lib/device";
   import { coeffs, isActive, typeInfo, TYPES, viewRange, type SumPart } from "../lib/dsp/biquad";
   import { parseRew, planRew, type RewFilter } from "../lib/dsp/rew";
   import { blockWrites, dirOf, orderOf, ordersOf, passBlocks, sections, type Char, type PassBlock } from "../lib/dsp/passes";
@@ -14,7 +14,15 @@
   import Knob from "../components/Knob.svelte";
   import CrossoverWizard from "../components/CrossoverWizard.svelte";
 
-  const d = $derived(app.device);
+  // The channels of every Forge in the chain (#30): dev and ch are the channel shown; lists that may hold
+  // channels of several (overlay, copy) use one number, device * 100 + channel.
+  const devs = $derived(allDevices());
+  let dev = $state(app.target);
+  const shown = $derived(devs.includes(dev) ? dev : devs[0]);
+  const d = $derived(app.devices[shown]);
+  const gid = (c: number, n = shown) => n * 100 + c;
+  const devOf = (id: number) => Math.floor(id / 100), chOf = (id: number) => id % 100;
+  const bqOf = (id: number) => app.devices[devOf(id)]?.biquads[chOf(id)];
   const lim = $derived(limitsOf(d));
   const rate = $derived(d.identity.sampleRate || 96000);
   const port = $derived(isPort(d));
@@ -22,8 +30,13 @@
   const BUS: Record<number, string> = { 35: tk("common.sumA"), 36: tk("common.sumB") };
   // outputs first, the sums (35/36) last and only while "All Over" is on in the mixer or S/PDIF comes from
   // the DSP (their filters are the ones that act on S/PDIF, forge-dsp-firmware#82); "digital only": the sums only
-  const channels = $derived(Object.keys(d.biquads).map(Number).filter((c) => (c < 30 || sumsActiveAnywhere(d) || spdifFromDsp()) && !chainHidden(c)).sort((a, b) => a - b));
-  const chName = (ch: number) => (BUS[ch] ? tx(BUS[ch]) : outName(ch));
+  const channelsOf = (x: DeviceState) => Object.keys(x.biquads).map(Number).filter((c) => (c < 30 || sumsActiveAnywhere(x) || spdifFromDsp(x)) && !chainHidden(c, x)).sort((a, b) => a - b);
+  const channels = $derived(channelsOf(d));
+  const others = $derived(devs.flatMap((n) => channelsOf(app.devices[n]).map((c) => gid(c, n))).filter((id) => id !== gid(ch)));
+  const chName = (ch: number, x = d) => (BUS[ch] ? tx(BUS[ch]) : outName(ch, x));
+  const idName = (id: number) => chName(chOf(id), app.devices[devOf(id)]);
+  /** with its number, and in a chain with its Forge: "2·1 Front L" */
+  const idLabel = (id: number) => `${chOf(id) < 30 ? `${chNumber(chOf(id), devOf(id))} ` : devs.length > 1 ? `${devOf(id)}·` : ""}${idName(id)}`;
   let ch = $state(0);
   $effect(() => {
     if (!channels.includes(ch)) ch = channels.find((c) => c < 30) ?? channels[0] ?? 0;
@@ -33,22 +46,22 @@
   let showPhase = $state(false);
   let linked = $state(false);
   // other channels laid over the curve, each in its own colour (readable on dark and light)
-  const colorOf = channelColor;
+  const colorOf = (id: number) => (chOf(id) > 30 ? channelColor(chOf(id)) : channelColor((chOf(id) - 1 + (devOf(id) - 1) * 5) % 10 + 1));
   // ?over=3,5 starts with these channels overlaid
-  let over = $state<number[]>((new URLSearchParams(location.search).get("over") ?? "").split(",").map(Number).filter((n) => n > 0));
-  const overlays = $derived(over.filter((c) => c !== ch && d.biquads[c]).map((c) => ({ name: chName(c), color: colorOf(c), filters: Object.values(d.biquads[c]) })));
+  let over = $state<number[]>((new URLSearchParams(location.search).get("over") ?? "").split(",").map(Number).filter((n) => n > 0).map((n) => (n < 100 ? n + app.target * 100 : n)));
+  const overlays = $derived(over.filter((c) => c !== gid(ch) && bqOf(c)).map((c) => ({ name: devs.length > 1 ? idLabel(c) : idName(c), color: colorOf(c), filters: Object.values(bqOf(c)) })));
   // crossover view (#5): electrical sum of this channel and the overlaid outputs, with output gain,
   // polarity and delay; muted outputs and the signal sums (35/36) do not take part
   let showSum = $state(true);
   const sumParts = $derived.by((): SumPart[] | null => {
     if (!showSum || ch > 30 || !d.biquads[ch]) return null;  // ch is 0 until the first channel is chosen
-    const outs = [ch, ...over.filter((c) => c !== ch && c < 30 && d.biquads[c])];
+    const outs = [gid(ch), ...over.filter((c) => c !== gid(ch) && chOf(c) < 30 && bqOf(c))].map((id) => ({ x: app.devices[devOf(id)], c: chOf(id) }));
     if (outs.length < 2) return null;
-    return outs.filter((c) => !d.mute[c - 1]).map((c) => ({
-      list: Object.values(d.biquads[c]).filter(isActive).map((b) => coeffs(b, rate)),
-      gain: d.scales.out ? 10 ** (rawToDb(d.scales.out, d.gain.out[c - 1] ?? d.scales.out.zero) / 20) : 1,
-      invert: !!d.phase[c - 1],
-      delay: d.delay.out[c - 1] ?? 0,
+    return outs.filter(({ x, c }) => !x.mute[c - 1]).map(({ x, c }) => ({
+      list: Object.values(x.biquads[c]).filter(isActive).map((b) => coeffs(b, rate)),
+      gain: x.scales.out ? 10 ** (rawToDb(x.scales.out, x.gain.out[c - 1] ?? x.scales.out.zero) / 20) : 1,
+      invert: !!x.phase[c - 1],
+      delay: ((x.delay.out[c - 1] ?? 0) * rate) / (x.identity.sampleRate || rate),   // in samples of the shown Forge
     }));
   });
   const toggleOver = (c: number) => { over = over.includes(c) ? over.filter((x) => x !== c) : [...over, c]; view = section(); };
@@ -76,7 +89,7 @@
   // when an interaction ends, so the axis does not move while a point is dragged.
   let zoom = $state(true);
   let view = $state<[number, number] | undefined>(undefined);
-  const section = () => viewRange([...slots.map((s) => s.bq), ...over.filter((c) => c !== ch).flatMap((c) => Object.values(d.biquads[c] ?? {}))]
+  const section = () => viewRange([...slots.map((s) => s.bq), ...over.filter((c) => c !== gid(ch)).flatMap((c) => Object.values(bqOf(c) ?? {}))]
     .filter((b) => isActive(b) && b.type !== 19).map((b) => b.f), lim.freq);  // the overlaid channels count as well
   async function resort() {
     view = section();
@@ -88,8 +101,8 @@
     if (el && el.isConnected && document.activeElement !== el) el.focus();  // moving a node may drop the focus
   }
   $effect(() => {
-    ch;
-    order = untrack(byFreq);  // only the channel is a dependency
+    ch; shown;
+    order = untrack(byFreq);  // only the channel and its Forge are dependencies
     view = untrack(section);
   });
   const used = $derived([
@@ -119,17 +132,17 @@
   let copyTo = $state<number[]>([]);
   let copyNote = $state("");
   function copyNow() {
-    const plans = copyTo.map((c) => ({ c, ...planCopy(d.biquads[ch], d.biquads[c]) }));
+    const plans = copyTo.map((c) => ({ c, ...planCopy(d.biquads[ch], bqOf(c)) }));
     const lost = plans.filter((p) => p.lost.length);
-    const text = t("filters.copyFiltersEQFrom", { from: chName(ch), to: copyTo.map(chName).join(", ") }) + "\n" +
+    const text = t("filters.copyFiltersEQFrom", { from: chName(ch), to: copyTo.map(devs.length > 1 ? idLabel : idName).join(", ") }) + "\n" +
       t("filters.allSlotsThereOverwritten") +
-      (lost.length ? "\n\n" + t("filters.doesNotFitToo") + "\n" + lost.map((p) => `${chName(p.c)}: ${t("common.bandN", { n: p.lost.join(", ") })}`).join("\n") : "");
+      (lost.length ? "\n\n" + t("filters.doesNotFitToo") + "\n" + lost.map((p) => `${idName(p.c)}: ${t("common.bandN", { n: p.lost.join(", ") })}`).join("\n") : "");
     if (!confirm(text)) return;
     let n = 0;
     for (const p of plans)
       for (const [slot, bq] of p.writes) {
-        d.biquads[p.c][slot] = bq;
-        send(p.c, slot, bq);
+        bqOf(p.c)[slot] = bq;
+        send(chOf(p.c), slot, bq, devOf(p.c));
         n++;
       }
     copyNote = n ? t("filters.nSlotsWritten", { n }) : t("filters.alreadySameNothingWrite");
@@ -171,8 +184,8 @@
     resort();
   }
 
-  function send(c: number, n: number, bq: Biquad) {
-    write(`biquad.${c}.${n}.calc`, [bq.type, bq.f, bq.gain, bq.q, bq.b, bq.flags]);
+  function send(c: number, n: number, bq: Biquad, to = shown) {
+    write(`biquad.${c}.${n}.calc`, [bq.type, bq.f, bq.gain, bq.q, bq.b, bq.flags], to);
   }
   /** change a biquad of this channel (and of its partner when linked) */
   function update(n: number, patch: Partial<Biquad>) {
@@ -211,7 +224,7 @@
       (from.length ? ` ${t("filters.fromUnusedThere", { from: from.join(", ") })}` : ` ${t("filters.fromFreePool")}`) +
       "?\n\n" + t("filters.forgeRestartsAbout40"))) return false;
     poolBusy = "…";
-    const err = await setPoolLengths(g.core, g.lengths, (t) => (poolBusy = t));
+    const err = await setPoolLengths(g.core, g.lengths, (t) => (poolBusy = t), shown);
     poolBusy = "";
     if (err) { alert(err); return false; }
     return true;
@@ -305,8 +318,10 @@
       const fn = /^F(\d{1,2})$/.exec(e.key);
       if (fn) {
         const n = Number(fn[1]), c = n <= 8 ? n : n === 9 ? 35 : n === 10 ? 36 : 0;
-        if (!channels.includes(c)) return false;
-        ch = c; selected = null;
+        // chain (#30): with Shift the channels of the second Forge
+        const v = devs.length > 1 ? devs[e.shiftKey ? 1 : 0] : shown;
+        if (!channelsOf(app.devices[v]).includes(c)) return false;
+        dev = v; ch = c; selected = null;
         return true;
       }
       if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
@@ -346,14 +361,18 @@
 </header>
 
 <div class="chans" role="tablist" aria-label={t("common.channel")}>
-  {#each channels as c}
-    {@const n = Object.values(d.biquads[c]).filter(isActive).length}
-    <button role="tab" aria-selected={ch === c} class:on={ch === c} class:bus={c > 30} onclick={() => { ch = c; selected = null; }}>
-      {#if c < 30}<span class="num n">{c}</span>{/if}<span>{chName(c)}</span>{#if n}<span class="tag num">{n}</span>{/if}
-    </button>
+  {#each devs as v (v)}
+    {#if devs.length > 1}<span class="devrow muted">{t("app.chainEntry", { n: v, model: app.devices[v].identity.model || "?" })}</span>{/if}
+    {#each channelsOf(app.devices[v]) as c}
+      {@const n = Object.values(app.devices[v].biquads[c]).filter(isActive).length}
+      {@const on = v === shown && ch === c}
+      <button role="tab" aria-selected={on} class:on class:bus={c > 30} onclick={() => { dev = v; ch = c; selected = null; }}>
+        {#if c < 30}<span class="num n">{chNumber(c, v)}</span>{/if}<span>{chName(c, app.devices[v])}</span>{#if n}<span class="tag num">{n}</span>{/if}
+      </button>
+    {/each}
   {/each}
 </div>
-{#if spdifFromDsp()}<p class="panel muted small spdifhint" data-testid="filters-spdif-hint">{ch > 30 ? t("spdif.sumActs") : t("spdif.outFiltersAnalogOnly")}</p>{/if}
+{#if spdifFromDsp(d)}<p class="panel muted small spdifhint" data-testid="filters-spdif-hint">{ch > 30 ? t("spdif.sumActs") : t("spdif.outFiltersAnalogOnly")}</p>{/if}
 
 <!-- filters: crossovers, shelves, notch, all passes -->
 <section class="panel block">
@@ -425,14 +444,14 @@
 
 <section class="panel plot">
   <div class="plothead">
-    <h3>{chName(ch)}</h3>
+    <h3>{devs.length > 1 ? idLabel(gid(ch)) : chName(ch)}</h3>
     <label class="check" title={t("filters.showOnlyFrequencyRange")}><input type="checkbox" bind:checked={zoom} /> {t("filters.zoom")}</label>
     <label class="check"><input type="checkbox" bind:checked={showPhase} /> {t("filters.phase")}</label>
     {#if d.biquads[partner(ch)]}
       <label class="check" title={t("filters.applyEveryChangeName", { name: chName(partner(ch)) })}>
         <input type="checkbox" bind:checked={linked} /> {t("filters.linkName", { name: chName(partner(ch)) })}</label>
     {/if}
-    {#if channels.length > 1}
+    {#if others.length}
       <button class="ghost copybtn" aria-expanded={copyOpen} onclick={() => { copyOpen = !copyOpen; copyNote = ""; }}
         title={t("filters.copyAllFiltersEQ")}>{t("filters.copy")}</button>
     {/if}
@@ -477,26 +496,26 @@
   {#if copyOpen}
     <div class="copy" role="group" aria-label={t("filters.copyTarget")}>
       <span class="muted">{t("filters.copyName", { name: chName(ch) })}</span>
-      {#each channels.filter((c) => c !== ch) as c}
+      {#each others as c}
         <label class="chip" class:on={copyTo.includes(c)} style="--c:{colorOf(c)}">
           <input type="checkbox" checked={copyTo.includes(c)}
             onchange={(e) => (copyTo = (e.target as HTMLInputElement).checked ? [...copyTo, c] : copyTo.filter((x) => x !== c))} />
-          {c < 30 ? `${c} ` : ""}{chName(c)}</label>
+          {idLabel(c)}</label>
       {/each}
       <button class="primary" disabled={!copyTo.length} onclick={copyNow}>{t("filters.copy2")}</button>
       <button class="ghost" onclick={() => { copyOpen = false; copyTo = []; }}>{t("common.cancel")}</button>
     </div>
   {/if}
   {#if copyNote}<p class="muted small copynote">{copyNote}</p>{/if}
-  {#if channels.length > 1}
+  {#if others.length}
     <div class="overlay" role="group" aria-label={t("filters.layMoreChannelsOver")}>
       <span class="muted">{t("filters.overlay")}</span>
-      {#each channels.filter((c) => c !== ch) as c}
+      {#each others as c}
         <button class="chip" class:on={over.includes(c)} aria-pressed={over.includes(c)} style="--c:{colorOf(c)}" onclick={() => toggleOver(c)}>
-          <span class="swatch"></span>{c < 30 ? `${c} ` : ""}{chName(c)}</button>
+          <span class="swatch"></span>{idLabel(c)}</button>
       {/each}
       {#if over.length}<button class="ghost clear" onclick={() => { over = []; view = section(); }}>{t("common.none")}</button>{/if}
-      {#if ch < 30 && over.some((c) => c < 30 && c !== ch)}
+      {#if ch < 30 && over.some((c) => chOf(c) < 30 && c !== gid(ch))}
         <label class="check sumtoggle" title={t("filters.electricalSumChannelOverlaid")}>
           <input type="checkbox" bind:checked={showSum} /> {t("filters.sum")}</label>
       {/if}
@@ -557,7 +576,7 @@
 {#if poolBusy}<p class="poolbusy">{poolBusy}</p>{/if}
 
 {#if xoverOpen}
-  <CrossoverWizard onclose={() => (xoverOpen = false)} ondone={(n) => { xoverOpen = false; copyNote = n; resort(); }} />
+  <CrossoverWizard dev={shown} onclose={() => (xoverOpen = false)} ondone={(n) => { xoverOpen = false; copyNote = n; resort(); }} />
 {/if}
 
 <style>
@@ -569,6 +588,7 @@
   .chans { display: flex; flex-wrap: wrap; gap: .35rem; margin-bottom: .75rem; }
   .chans button { display: inline-flex; align-items: center; gap: .45rem; padding: .35rem .7rem; color: var(--muted); }
   .chans button.on { background: color-mix(in srgb, var(--accent) 20%, transparent); border-color: color-mix(in srgb, var(--accent) 55%, transparent); color: var(--fg); }
+  .chans .devrow { flex-basis: 100%; font-size: .8rem; margin-top: .2rem; }
   .chans .n { color: var(--faint); }
   .chans .bus { border-style: dashed; }
   .block { padding: .8rem 1rem; display: grid; gap: .5rem; min-width: 0; flex: none; }

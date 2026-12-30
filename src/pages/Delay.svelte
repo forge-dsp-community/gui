@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { chainHidden, digitalView, spdifFromDsp, app, inName, inNameRaw, inPos, outName, write } from "../lib/app.svelte";
+  import { allDevices, app, chainHidden, chNumber, digitalView, inName, inNameRaw, inPos, outName, spdifFromDsp, write } from "../lib/app.svelte";
   import { t } from "../lib/i18n/index.svelte";
   import { alignFromDistances, cmToSamples, delayGroups, delayMax, inputDelayGroup, inputsLeftFirst, msToSamples, samplesToCm,
-    samplesToMs, type DelayGroup } from "../lib/device";
+    samplesToMs, type DelayGroup, type DeviceState } from "../lib/device";
+  import DeviceTitle from "../components/DeviceTitle.svelte";
   import VFader from "../components/VFader.svelte";
 
   // Laid out like the mixer, top to bottom as the signal flows: the inputs, below them the
@@ -10,16 +11,15 @@
   // channels share (the inputs, and each block of four outputs).
   type Unit = "ms" | "cm" | "samples";
   let unit = $state<Unit>("ms");
-  const d = $derived(app.device);
-  const rate = $derived(d.identity.sampleRate || 96000);
-  const outGroups = $derived(delayGroups(d));
-  const inGroup = $derived(inputDelayGroup(d));
-  const inOrder = $derived(inGroup ? inputsLeftFirst(inGroup.channels.length) : []);  // left before right
+  // every Forge of the chain below the other (#30); the distances align the outputs of all together
+  const devs = $derived(allDevices());
+  const rateOf = (n: number) => app.devices[n]?.identity.sampleRate || 96000;
+  const rate = $derived(rateOf(devs[0]));   // for the ranges of the faders
 
   const U = $derived(unit === "samples" ? "S" : unit);
-  const show = (n: number) => (unit === "ms" ? samplesToMs(n, rate).toFixed(2) : unit === "cm" ? samplesToCm(n, rate).toFixed(1) : String(n));
-  const other = (n: number) => (unit === "cm" ? `${samplesToMs(n, rate).toFixed(2)} ms` : `${samplesToCm(n, rate).toFixed(1)} cm`);
-  const parse = (t: string) => {
+  const show = (n: number, rate: number) => (unit === "ms" ? samplesToMs(n, rate).toFixed(2) : unit === "cm" ? samplesToCm(n, rate).toFixed(1) : String(n));
+  const other = (n: number, rate: number) => (unit === "cm" ? `${samplesToMs(n, rate).toFixed(2)} ms` : `${samplesToCm(n, rate).toFixed(1)} cm`);
+  const parse = (t: string, rate: number) => {
     const v = Number(t.replace(",", "."));
     if (Number.isNaN(v) || v < 0) return null;
     return unit === "ms" ? msToSamples(v, rate) : unit === "cm" ? cmToSamples(v, rate) : Math.round(v);
@@ -28,63 +28,70 @@
   // at 96 kHz). The smallest that holds the largest value in use is picked at the start; values
   // beyond the range can still be typed (the memory allows about 60 ms).
   const RANGES = [480, 960, 1920];
-  const all = $derived([...d.delay.out, ...(inGroup ? d.delay.in.slice(0, inGroup.channels.length) : [])]);
+  const all = $derived(devs.flatMap((n) => [...app.devices[n].delay.out, ...app.devices[n].delay.in.slice(0, inputDelayGroup(app.devices[n])?.channels.length ?? 0)]));
   let range = $state<number | null>(null);
   const span = $derived(range ?? RANGES.find((r) => r >= Math.max(0, ...all)) ?? RANGES[RANGES.length - 1]);
   const rangeLabel = (r: number) => (unit === "ms" ? `${+samplesToMs(r, rate).toFixed(1)} ms` : unit === "cm" ? `${Math.round(samplesToCm(r, rate))} cm` : `${r} S`);
 
   type Side = "in" | "out";
-  const list = (side: Side) => (side === "in" ? d.delay.in : d.delay.out);
-  function set(side: Side, ch: number, samples: number, g: DelayGroup) {
-    const v = Math.max(0, Math.min(delayMax(d, g, ch, list(side)), Math.round(samples)));
-    list(side)[ch - 1] = v;
-    write(side === "in" ? `delay.in.${ch}` : `delay.${ch}`, v);
+  const list = (dev: number, side: Side) => (side === "in" ? app.devices[dev].delay.in : app.devices[dev].delay.out);
+  function set(dev: number, side: Side, ch: number, samples: number, g: DelayGroup) {
+    const v = Math.max(0, Math.min(delayMax(app.devices[dev], g, ch, list(dev, side)), Math.round(samples)));
+    list(dev, side)[ch - 1] = v;
+    write(side === "in" ? `delay.in.${ch}` : `delay.${ch}`, v, dev);
   }
-  function typed(e: Event, side: Side, ch: number, g: DelayGroup) {
+  function typed(e: Event, dev: number, side: Side, ch: number, g: DelayGroup) {
     const el = e.currentTarget as HTMLInputElement;
-    const v = parse(el.value);
-    if (v !== null) set(side, ch, v, g);
-    el.value = show(list(side)[ch - 1] ?? 0);
+    const v = parse(el.value, rateOf(dev));
+    if (v !== null) set(dev, side, ch, v, g);
+    el.value = show(list(dev, side)[ch - 1] ?? 0, rateOf(dev));
   }
-  const used = (side: Side, g: DelayGroup) => g.channels.reduce((a, c) => a + (list(side)[c - 1] ?? 0), 0);
+  const used = (dev: number, side: Side, g: DelayGroup) => g.channels.reduce((a, c) => a + (list(dev, side)[c - 1] ?? 0), 0);
 
   // time alignment of the outputs from the distances to the listening position
-  let dist = $state<Record<number, string>>({});
-  const wanted = $derived(alignFromDistances(d.delay.out.map((_, i) => {
-    const v = Number((dist[i + 1] ?? "").replace(",", "."));
-    return v > 0 ? v : null;
-  }), rate));
-  const anyDist = $derived(Object.values(dist).some((t) => Number(t.replace(",", ".")) > 0));
-  const fits = $derived(outGroups.every((g) => g.channels.reduce((a, c) => a + wanted[c - 1], 0) <= g.budget));
+  let dist = $state<Record<string, string>>({});   // "device·output"
+  const number = (t = "") => Number(t.replace(",", "."));
+  const outs = $derived(devs.flatMap((dev) => app.devices[dev].delay.out.map((_, i) => ({ dev, ch: i + 1 }))));
+  const anyDist = $derived(outs.some((o) => number(dist[`${o.dev}·${o.ch}`]) > 0));
+  /** wanted delay per output: every Forge in its own samples, the farthest speaker of all is the reference */
+  const wanted = $derived.by(() => {
+    const cm = outs.map((o) => { const v = number(dist[`${o.dev}·${o.ch}`]); return v > 0 ? v : null; });
+    const by = new Map(devs.map((n) => [n, alignFromDistances(cm, rateOf(n))]));
+    return Object.fromEntries(outs.map((o, i) => [`${o.dev}·${o.ch}`, by.get(o.dev)![i]])) as Record<string, number>;
+  });
+  const fits = $derived(devs.every((n) => delayGroups(app.devices[n]).every((g) => g.channels.reduce((a, c) => a + (wanted[`${n}·${c}`] ?? 0), 0) <= g.budget)));
   function applyDistances() {
     // first down, then up: the memory of a DSP is never exceeded on the way
-    const order = wanted.map((w, i) => ({ ch: i + 1, w })).sort((a, b) => (a.w - d.delay.out[a.ch - 1]) - (b.w - d.delay.out[b.ch - 1]));
-    for (const { ch, w } of order) set("out", ch, w, outGroups.find((g) => g.channels.includes(ch))!);
+    const diff = (o: { dev: number; ch: number }) => wanted[`${o.dev}·${o.ch}`] - app.devices[o.dev].delay.out[o.ch - 1];
+    for (const o of [...outs].sort((a, b) => diff(a) - diff(b)))
+      set(o.dev, "out", o.ch, wanted[`${o.dev}·${o.ch}`], delayGroups(app.devices[o.dev]).find((g) => g.channels.includes(o.ch))!);
   }
+  const hidden = (g: DelayGroup, d: DeviceState) => g.channels.every((c) => chainHidden(c, d));
 </script>
 
-{#snippet strip(side: Side, ch: number, g: DelayGroup, nr: string, name: string, shown: string = name)}
-  {@const v = list(side)[ch - 1] ?? 0}
+{#snippet strip(dev: number, side: Side, ch: number, g: DelayGroup, nr: string, name: string, shown: string = name)}
+  {@const v = list(dev, side)[ch - 1] ?? 0}
+  {@const rate = rateOf(dev)}
   <div class="strip" class:zero={!v} class:beyond={v > span} title={v > span ? t("delay.valueBeyondFaderRange") : undefined}>
     <span class="chn num">{nr}</span>
     <span class="sname" title={name}>{shown || "\u00a0"}</span>
-    <VFader frac={Math.min(1, v / span)} label={t("delay.delayName", { name })} valuetext="{show(v)} {U}"
-      onfrac={(f) => set(side, ch, f * span, g)} onstep={(dir) => set(side, ch, v + dir * (unit === "samples" ? 1 : Math.max(1, Math.round(rate / 10000))), g)} />
-    <label class="val num"><input value={show(v)} onchange={(e) => typed(e, side, ch, g)} aria-label="Laufzeit {name} in {U}" /><span>{U}</span></label>
-    <span class="alt num">{unit === "samples" ? `${samplesToMs(v, rate).toFixed(2)} ms` : other(v)}</span>
+    <VFader frac={Math.min(1, v / span)} label={t("delay.delayName", { name })} valuetext="{show(v, rate)} {U}"
+      onfrac={(f) => set(dev, side, ch, f * span, g)} onstep={(dir) => set(dev, side, ch, v + dir * (unit === "samples" ? 1 : Math.max(1, Math.round(rate / 10000))), g)} />
+    <label class="val num"><input value={show(v, rate)} onchange={(e) => typed(e, dev, side, ch, g)} aria-label="Laufzeit {name} in {U}" /><span>{U}</span></label>
+    <span class="alt num">{unit === "samples" ? `${samplesToMs(v, rate).toFixed(2)} ms` : other(v, rate)}</span>
     {#if side === "out"}
       <label class="dist" title={t("delay.distanceFromListeningPosition")}>
-        <input class="num" inputmode="decimal" placeholder="–" bind:value={dist[ch]} aria-label={t("delay.distanceNameCm", { name })} /><span>cm</span></label>
-      <span class="want num">{anyDist ? `→ ${show(wanted[ch - 1])}` : ""}</span>
+        <input class="num" inputmode="decimal" placeholder="–" bind:value={dist[`${dev}·${ch}`]} aria-label={t("delay.distanceNameCm", { name })} /><span>cm</span></label>
+      <span class="want num">{anyDist ? `→ ${show(wanted[`${dev}·${ch}`] ?? 0, rate)}` : ""}</span>
     {/if}
   </div>
 {/snippet}
 
-{#snippet meter(side: Side, g: DelayGroup)}
-  {@const u = used(side, g)}
+{#snippet meter(dev: number, side: Side, g: DelayGroup)}
+  {@const u = used(dev, side, g)}
   <div class="meter" title={t("delay.channelsGroupShareOne")}>
     <div class="bar"><span style="width:{Math.min(100, (u / g.budget) * 100)}%"></span></div>
-    <span class="num">{show(u)} / {show(g.budget)} {U}</span>
+    <span class="num">{show(u, rateOf(dev))} / {show(g.budget, rateOf(dev))} {U}</span>
   </div>
 {/snippet}
 
@@ -105,33 +112,41 @@
   </div>
 </header>
 
-{#if inGroup}
-  <section class="panel desk">
-    <div class="group">
-      <div class="ghead"><h3>{t("delay.inputsAnalog")}</h3>{@render meter("in", inGroup)}</div>
-      <div class="strips">
-        {#each inOrder as n}{@render strip("in", n, inGroup, inPos(n), inName(n), inNameRaw(n))}{/each}
+{#each devs as n (n)}
+  {@const d = app.devices[n]}
+  {@const inGroup = inputDelayGroup(d)}
+  {@const outGroups = delayGroups(d).filter((g) => !hidden(g, d))}
+  <section class="dev" data-testid="delay-{n}" aria-label={devs.length > 1 ? t("app.chainName", { n }) : undefined}>
+    <DeviceTitle dev={n} />
+    {#if inGroup}
+      <div class="panel desk">
+        <div class="group">
+          <div class="ghead"><h3>{t("delay.inputsAnalog")}</h3>{@render meter(n, "in", inGroup)}</div>
+          <div class="strips">
+            {#each inputsLeftFirst(inGroup.channels.length) as c}{@render strip(n, "in", c, inGroup, inPos(c, d), inName(c, d), inNameRaw(c, d))}{/each}
+          </div>
+        </div>
       </div>
-    </div>
-  </section>
-{/if}
+    {/if}
 
-<!-- view "digital only": S/PDIF leaves before the output delays (forge-dsp-firmware#82) -->
-{#if digitalView() && outGroups.every((g) => g.channels.every((c) => chainHidden(c)))}
-  <p class="panel muted spdifnote" data-testid="delay-spdif-note">{t("spdif.delayNote")}</p>
-{:else}
-{#if spdifFromDsp()}<p class="panel muted spdifnote" data-testid="delay-spdif-hint">{t("spdif.outDelayAnalogOnly")}</p>{/if}
-<section class="panel desk">
-  {#each outGroups.filter((g) => g.channels.some((c) => !chainHidden(c))) as g}
-    <div class="group">
-      <div class="ghead"><h3>{t("delay.outputsB", { a: g.channels[0], b: g.channels[g.channels.length - 1] })}</h3>{@render meter("out", g)}</div>
-      <div class="strips">
-        {#each g.channels.filter((c) => !chainHidden(c)) as ch}{@render strip("out", ch, g, String(ch), outName(ch))}{/each}
+    <!-- view "digital only": S/PDIF leaves before the output delays (forge-dsp-firmware#82) -->
+    {#if digitalView(d) && !outGroups.length}
+      <p class="panel muted spdifnote" data-testid="delay-spdif-note">{t("spdif.delayNote")}</p>
+    {:else}
+      {#if spdifFromDsp(d)}<p class="panel muted spdifnote" data-testid="delay-spdif-hint">{t("spdif.outDelayAnalogOnly")}</p>{/if}
+      <div class="panel desk">
+        {#each outGroups as g}
+          <div class="group">
+            <div class="ghead"><h3>{t("delay.outputsB", { a: chNumber(g.channels[0], n), b: chNumber(g.channels[g.channels.length - 1], n) })}</h3>{@render meter(n, "out", g)}</div>
+            <div class="strips">
+              {#each g.channels.filter((c) => !chainHidden(c, d)) as ch}{@render strip(n, "out", ch, g, chNumber(ch, n), outName(ch, d))}{/each}
+            </div>
+          </div>
+        {/each}
       </div>
-    </div>
-  {/each}
-</section>
-{/if}
+    {/if}
+  </section>
+{/each}
 
 <div class="foot">
   <p class="muted small">{t("delay.dragFaderOrType")}</p>
@@ -142,6 +157,8 @@
 </div>
 
 <style>
+  .dev { flex: none; min-width: 0; }
+  .dev + .dev { margin-top: 1.4rem; }
   .spdifnote { padding: .8rem 1rem; margin: 0; }
   .head { margin-bottom: 1rem; display: flex; align-items: flex-start; gap: .75rem; flex-wrap: wrap; }
   .head > div:first-child { margin-right: auto; }

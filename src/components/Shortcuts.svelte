@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t, tk, type Key } from "../lib/i18n/index.svelte";
+  import { app } from "../lib/app.svelte";
   import { shortcuts } from "../lib/keys.svelte";
 
   // the overview of the keyboard shortcuts (#24): "?" or the link in the footer
@@ -13,6 +14,7 @@
       ["F", tk("keys.freq")], ["Q", tk("keys.q")]] },
     { title: tk("keys.controls"), rows: [["← → ↑ ↓", tk("keys.step")], ["Shift", tk("keys.bigStep")], ["Doppelklick", tk("keys.dbl")]] },
   ];
+  const SECOND: Record<string, Key> = { [tk("keys.outputs")]: tk("keys.secondOutputs"), [tk("keys.filters")]: tk("keys.secondFilters") };
   const close = () => (shortcuts.open = false);
 </script>
 
@@ -27,6 +29,7 @@
         <table><tbody>
           {#each g.rows as [k, what]}<tr><td><kbd>{k.replace("Strg", t("keys.ctrl")).replace("Doppelklick", t("keys.doubleClick"))}</kbd></td><td>{t(what)}</td></tr>{/each}
         </tbody></table>
+        {#if app.chain.length > 1 && SECOND[g.title]}<p class="muted small">{t(SECOND[g.title])}</p>{/if}
         {#if g.note}<p class="muted small">{t(g.note)}</p>{/if}
       </section>
     {/each}
