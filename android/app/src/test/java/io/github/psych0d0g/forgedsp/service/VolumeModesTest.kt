@@ -67,4 +67,18 @@ class VolumeModesTest {
             assertTrue("range=$range mx=$mx m=$m was=$was down=$down", down <= m && (down == 0 || m - down <= 1.5 * step + 2))
         }
     }
+
+    // #94: the GUI at -50 dB with the default range of 25 dB: a key up muted (MIRROR_FIXED) or jumped to -23 dB
+    @Test fun keyUpBelowTheRangeIsOneStep() {
+        val m = masterValue(-50.0)
+        assertEquals(masterValue(-49.0), VolumeControl.fixedStep(m, 1, 1.0, 25))
+        assertEquals(0, VolumeControl.fixedStep(m, -1, 1.0, 25))
+        assertEquals(masterValue(-24.0), VolumeControl.fixedStep(0, 1, 1.0, 25))
+        assertEquals(masterValue(-49.0), VolumeControl.belowRange(2, 1, m, 25, 25))
+        assertEquals(masterValue(-47.0), VolumeControl.belowRange(4, 1, m, 25, 25))
+        assertEquals(null, VolumeControl.belowRange(0, 1, m, 25, 25))
+        assertEquals(null, VolumeControl.belowRange(10, 1, m, 25, 25))
+        assertEquals(null, VolumeControl.belowRange(2, 1, masterValue(-25.0), 25, 25))
+        assertEquals(null, VolumeControl.belowRange(1, 0, 0, 25, 25))
+    }
 }

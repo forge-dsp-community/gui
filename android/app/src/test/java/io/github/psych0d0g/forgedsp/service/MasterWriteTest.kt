@@ -23,6 +23,7 @@ class MasterWriteTest {
         val gui = CopyOnWriteArrayList<String>()
         /** sets the Forge does not answer (and does not take) */
         @Volatile var lose = 0
+        @Volatile var pings = 0
         /** answers late but in order, as behind a slow request */
         private val late = Executors.newSingleThreadScheduledExecutor { r -> Thread(r).apply { isDaemon = true } }
         private val onBytes = ForgeService::class.java.getDeclaredMethod("onBytes", ByteArray::class.java).apply { isAccessible = true }
@@ -54,6 +55,7 @@ class MasterWriteTest {
         private fun forge(text: String) = text.split("\r\n").filter { it.isNotEmpty() }.forEach { line ->
             val set = Regex("""^set\.1 event\.65\.value=(\d+)""").find(line)
             when {
+                line == "get.1 system.ping" -> pings++
                 line == "get.1 modc.*" -> answer("<.1 modc.1=[1,16,00000000,65,0,0,0,00000000]")
                 line == "get.1 event.65.value" -> answer("<.1 event.65.value=$master")
                 line == "get.1 event.65.init" -> answer("<.1 event.65.init=171")
@@ -84,6 +86,58 @@ class MasterWriteTest {
         assertTrue("$seen", seen.size >= 5 && seen.last() == 112)
         assertTrue("first steps at once", seen.take(3) == listOf(102, 104, 106))
         for (n in 0..2) assertTrue("step $n after ${r.sets[n].second - at[n]} ms", r.sets[n].second - at[n] < 100)
+    }
+
+    @Test fun theProbeForABootloaderDoesNotKeepTheServiceQuiet() {
+        // #95: the GUI asks for a bootloader when it connects; the first firmware line ends the silence
+        val r = Rig(150)
+        r.svc.guiWriteRaw(byteArrayOf(0x1b, 0x01, 0x00, 0x01, 0x0e, 0x01, 0x14))
+        assertTrue(r.svc.quiet)
+        r.answer("<.1 system.ping=\"pong\"")
+        assertFalse(r.svc.quiet)
+        r.svc.setMaster(152)
+        assertTrue(r.until { r.master == 152 && r.svc.masterValue == 152 })
+    }
+
+    @Test fun aForgeThatAnswersTheGuiAgainIsConnectedAgain() {
+        // restarted, not up yet when the service looked for it
+        val r = Rig(150, status = ForgeService.Status.NO_ANSWER)
+        r.answer("!.1 system.uptime error")
+        Thread.sleep(50)
+        assertEquals(0, r.pings)
+        r.answer("<.1 system.uptime=12")
+        assertTrue(r.until { r.pings > 0 })
+        assertEquals(ForgeService.Status.CONNECTING, r.svc.status)
+    }
+
+    @Test fun unpluggedWhileTheGuiLooksForABootloader() {
+        val probe = byteArrayOf(0x1b, 0x01, 0x00, 0x01, 0x0e, 0x01, 0x14)
+        fun gone(r: Rig) = ForgeService::class.java.getDeclaredMethod("onGone").apply { isAccessible = true }.invoke(r.svc)
+        val r = Rig(150)
+        r.svc.guiWriteRaw(probe)
+        gone(r)
+        assertFalse(r.svc.quiet)
+        // a bootloader answered, or an update runs: the GUI goes on with it on the next connection
+        val b = Rig(150)
+        b.svc.guiWriteRaw(probe)
+        b.answer("\u0003\u0014")
+        gone(b)
+        assertTrue(b.svc.quiet)
+        val u = Rig(150)
+        u.guiLine("set.1 system.boot=1")
+        gone(u)
+        assertTrue(u.svc.quiet)
+    }
+
+    @Test fun anUpdateKeepsTheServiceQuiet() {
+        val r = Rig(150)
+        r.guiLine("set.1 system.boot=1")
+        assertTrue(r.svc.quiet)
+        r.answer("*.1 system.boot ok")
+        assertTrue("the last line before the bootloader", r.svc.quiet)
+        r.svc.guiWriteRaw(byteArrayOf(0x1b, 0x01, 0x00, 0x01, 0x0e, 0x01, 0x14))
+        r.answer("<.1 system.ping=\"pong\"")
+        assertTrue(r.svc.quiet)
     }
 
     @Test fun theLastValueAlwaysArrives() {

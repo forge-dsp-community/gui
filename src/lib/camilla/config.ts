@@ -17,6 +17,9 @@ export const RATES = [44100, 48000, 88200, 96000];
 /** a reason why a configuration is refused: key of the i18n text (camilla.bad…) and what it names */
 export interface Problem { key: Key; at: string; value?: number }
 
+/** a deep copy. Not structuredClone: it refuses the reactive proxies the page works with (DataCloneError), so
+ *  no file, FIR or bypass was ever loaded */
+const clone = <T extends Json | undefined>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 const isObj = (v: Json | undefined): v is Obj => !!v && typeof v === "object" && !Array.isArray(v);
 const num = (v: Json | undefined): number | null => (typeof v === "number" && isFinite(v) ? v : null);
 const dbOf = (gain: number, scale: Json | undefined) => (scale === "linear" ? (gain === 0 ? -Infinity : 20 * Math.log10(Math.abs(gain))) : gain);
@@ -85,7 +88,7 @@ export function isBypassed(cfg: Obj): boolean | null {
 /** a copy with every filter step of the pipeline bypassed (on) or active again (off); mixers stay,
  *  they route channels (a bypassed mixer that changes the channel count would not validate) */
 export function withBypass(cfg: CamillaConfig, on: boolean): CamillaConfig {
-  const c = structuredClone(cfg);
+  const c = clone(cfg);
   for (const s of filterSteps(c)) s.bypassed = on;
   return c;
 }
@@ -110,15 +113,15 @@ export const resolveName = (pattern: string, rate: number, channels = 2) => patt
 export const PROCESSING = ["filters", "mixers", "processors", "pipeline"] as const;
 export function processingOf(cfg: Obj): Obj {
   const out: Obj = {};
-  for (const k of PROCESSING) if (cfg[k] !== undefined && cfg[k] !== null) out[k] = structuredClone(cfg[k]);
+  for (const k of PROCESSING) if (cfg[k] !== undefined && cfg[k] !== null) out[k] = clone(cfg[k]);
   return out;
 }
 
 /** the active devices with a new processing part; volume_limit is never raised above the active one or 0 dB */
 export function mergeProcessing(active: CamillaConfig, proc: Obj): CamillaConfig {
-  const c: CamillaConfig = { ...structuredClone(active), devices: structuredClone(active.devices) };
+  const c: CamillaConfig = { ...clone(active), devices: clone(active.devices) };
   for (const k of PROCESSING) delete c[k];
-  for (const k of PROCESSING) if (proc[k] !== undefined) c[k] = structuredClone(proc[k]);
+  for (const k of PROCESSING) if (proc[k] !== undefined) c[k] = clone(proc[k]);
   const lim = num(active.devices.volume_limit);
   c.devices.volume_limit = Math.min(lim ?? 0, 0);
   return c;
@@ -161,7 +164,7 @@ export function firParamsOf(cfg: Obj): FirParams | null {
 
 /** a copy for validating at another rate (the coefficient files of that rate are read) */
 export function atRate(cfg: CamillaConfig, rate: number): CamillaConfig {
-  const c = structuredClone(cfg);
+  const c = clone(cfg);
   c.devices.samplerate = rate;
   return c;
 }

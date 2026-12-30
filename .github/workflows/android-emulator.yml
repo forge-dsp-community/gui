@@ -1,0 +1,43 @@
+# The app on Android 17 with a simulated Forge on USB: android/test-rig/emulator/README.md
+name: android-emulator
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ["android/**", "src/lib/camilla/**", ".github/workflows/android-emulator.yml"]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: { part: [volume, rom, misc, absolute] }
+    timeout-minutes: 40
+    env:
+      IMAGE: system-images;android-37.0;default;x86_64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { repository: forge-dsp-community/firmware, ref: v2.13.0, path: fw }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 26, cache: npm }
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with: { gradle-version: 8.10.2 }
+      - name: SDK, simulated Forge, APK
+        run: |
+          (yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager emulator platform-tools "$IMAGE" >/tmp/sdk.log 2>&1 || true) &
+          android/test-rig/emulator/build-sim.sh fw /tmp/forge_sim &
+          (npm ci && npm run build && gradle -p android assembleDebug -q && gradle -p android/test-rig/emulator/fakerom assembleDebug -q) 2>&1 | tail -5
+          [ ${{ matrix.part }} != misc ] || curl -sSfL https://github.com/HEnquist/camilladsp/releases/download/v3.0.1/camilladsp-linux-amd64.tar.gz | tar xz -C /tmp
+          wait; ls -l /tmp/forge_sim android/app/build/outputs/apk/debug/
+      - name: Test
+        run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq libpulse0 libxkbfile1 >/dev/null
+          sudo modprobe vhci-hcd; sudo rmmod cp210x || true; echo 'blacklist cp210x' | sudo tee /etc/modprobe.d/cp210x.conf
+          export ANDROID_AVD_HOME=/tmp/avd; mkdir -p /tmp/avd
+          echo no | $ANDROID_HOME/cmdline-tools/latest/bin/avdmanager create avd -n forge -k "$IMAGE" -d pixel_tablet >/dev/null
+          cd android/test-rig/emulator
+          APK=$GITHUB_WORKSPACE/android/app/build/outputs/apk/debug/app-debug.apk; ROM=$PWD/fakerom/build/outputs/apk/rom/debug/fakerom-rom-debug.apk
+          sudo -E python3 emu_test.py ${{ matrix.part }} /tmp/forge_sim forge $APK $ROM

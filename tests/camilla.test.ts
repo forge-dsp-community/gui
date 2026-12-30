@@ -108,6 +108,16 @@ describe("websocket client", () => {
   });
 });
 
+describe("reactive proxies", () => {
+  it("copies what the page holds as $state (structuredClone refuses a proxy)", () => {
+    const px = new Proxy(base(), {});
+    expect(() => structuredClone(px)).toThrow();
+    expect(withBypass(px, true)).toEqual(withBypass(base(), true));
+    expect(mergeProcessing(px, firProcessing(FIR_DEFAULT))).toEqual(mergeProcessing(base(), firProcessing(FIR_DEFAULT)));
+    expect(processingOf(px)).toEqual(processingOf(base()));
+  });
+});
+
 describe("never louder (checkSafe)", () => {
   it("takes the service's pass-through and the FIR correction", () => {
     expect(checkSafe(base())).toEqual([]);
