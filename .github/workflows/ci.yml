@@ -57,6 +57,19 @@ jobs:
           key: pio-${{ hashFiles('esp32/platformio.ini') }}
       - run: pip install platformio
       - run: pio run -d esp32 -e esp32dev -e esp32-s3-devkitc-1
+      - name: Fields the update over WLAN relies on (project name, ELF hash)
+        run: |
+          python - <<'EOF'
+          import glob
+          files = glob.glob("esp32/.pio/build/*/firmware.bin")
+          assert len(files) == 2, files
+          for f in files:
+              b = open(f, "rb").read()
+              name, sha = b[80:112].rstrip(b"\0").decode(), b[176:208]
+              print(f, len(b), "bytes, chip", b[12], name, sha[:4].hex())
+              assert name == "forge-bridge" and any(sha)
+          EOF
+          ls -l esp32/.pio/build/*/ota_data_initial.bin
       - uses: actions/upload-artifact@v4
         with:
           name: esp32-firmware
@@ -64,6 +77,8 @@ jobs:
             esp32/.pio/build/esp32dev/firmware.bin
             esp32/.pio/build/esp32dev/bootloader.bin
             esp32/.pio/build/esp32dev/partitions.bin
+            esp32/.pio/build/esp32dev/ota_data_initial.bin
             esp32/.pio/build/esp32-s3-devkitc-1/firmware.bin
             esp32/.pio/build/esp32-s3-devkitc-1/bootloader.bin
             esp32/.pio/build/esp32-s3-devkitc-1/partitions.bin
+            esp32/.pio/build/esp32-s3-devkitc-1/ota_data_initial.bin

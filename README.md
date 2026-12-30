@@ -140,12 +140,26 @@ Zwei Funktionen nur in der Android-App (Details in [docs/android-camilladsp-gala
 Der ESP32 hängt an **Buchse 1 („Master“)** des Forge, bei ausgeschaltetem IR-Empfänger; Verdrahtung in
 [docs/hardware-esp32.md](docs/hardware-esp32.md).
 
-Der ESP32 öffnet standardmäßig das WLAN `forge-dsp` (Passwort `forge-dsp-setup`, bitte in menuconfig ändern), die App liegt unter http://192.168.4.1/. Optional tritt er zusätzlich einem bestehenden WLAN bei.
+Der ESP32 öffnet das WLAN `forge-dsp`, die App liegt dort unter http://192.168.4.1/. Das Passwort würfelt jede Brücke beim
+ersten Start selbst aus und behält es. Es steht nach jedem Start auf der seriellen Konsole (USB, `pio device monitor`):
+`access point password: …`. Ein eigenes Passwort lässt sich in menuconfig setzen; das frühere, öffentlich bekannte
+`forge-dsp-setup` gilt nicht mehr. Aus der MAC-Adresse abgeleitet ist es bewusst nicht, denn die sendet das WLAN offen mit.
+Optional tritt die Brücke zusätzlich einem bestehenden WLAN bei.
 
-Die App-Partition der Brücke ist 1500 KB groß (früher 1 MB). Eine vorhandene Brücke braucht deshalb einmal auch die neue
-Partitionstabelle: `pio run -t upload` schreibt sie mit. Wer die Dateien einzeln mit esptool flasht, muss neben
-`firmware.bin` (0x10000) auch `partitions.bin` (0x8000) schreiben, sonst startet ein Image über 1 MB nicht. Ein Update
-über WLAN gibt es nicht. Die Größe steht in `esp32/platformio.ini`, die Auswahl in menuconfig wirkt hier nicht.
+Befehle nimmt die Brücke von Browsern nur an, wenn die Seite von ihr selbst kommt, also über ihre IP-Adresse geöffnet wurde.
+Fremde Webseiten im selben WLAN lehnt sie ab. Programme ohne Browser sind davon nicht betroffen: Wer im selben WLAN
+ist, kann den Forge weiterhin steuern.
+
+**Update über WLAN:** Mit dem WLAN der Brücke selbst verbinden, http://192.168.4.1/update öffnen und die `firmware.bin` für das
+Board wählen. Über das zusätzliche WLAN geht das nicht. Die Brücke prüft Chip, Projekt und Prüfsumme und startet dann die neue
+Fassung auf Probe. Erst wenn sich darüber wieder jemand verbunden hat, gilt sie. Stürzt sie vorher ab oder wird sie
+stromlos, startet die alte. Eine Signatur prüft die Brücke nicht.
+
+**Einmal per Kabel:** Eine Brücke mit älterer Firmware (eine App-Partition) braucht für das Update über WLAN einmal
+`pio run -t upload`; das schreibt Bootloader und Partitionstabelle mit. Wer einzeln mit esptool flasht, muss neben
+`firmware.bin` (0x10000) auch `bootloader.bin` (0x1000, ESP32-S3: 0x0), `partitions.bin` (0x8000) und `ota_data_initial.bin`
+(0xd000) schreiben. Die Aufteilung steht in `esp32/partitions.csv` (zwei Partitionen zu 1984 KB), die Auswahl in
+menuconfig wirkt hier nicht.
 
 ## Protokoll in Kürze
 

@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Forge DSP: Brücke aktualisieren</title>
+<style>
+body{font:16px system-ui,sans-serif;max-width:32em;margin:2em auto;padding:0 1em;background:#16181c;color:#e6e6e6}
+a{color:#8ab4f8}progress{width:100%}button,input{font:inherit;margin:.5em 0;max-width:100%}
+</style>
+<h1 id="h"></h1>
+<p id="p"></p>
+<input type="file" id="f" accept=".bin"><br>
+<button id="b"></button>
+<progress id="g" max="1" value="0" hidden></progress>
+<p id="s" role="status"></p>
+<p><a href="/" id="a"></a></p>
+<script>
+const de = {
+  h: "Brücke aktualisieren", a: "Zur App", b: "Aktualisieren",
+  p: "firmware.bin für dieses Board wählen. Das geht nur im WLAN der Brücke selbst. Bis zum Abschluss verbunden bleiben und nicht ausschalten.",
+  send: "Wird übertragen …", wait: "Übertragen und geprüft. Die Brücke startet neu, bitte mit ihrem WLAN verbunden bleiben …",
+  ok: "Fertig, die neue Fassung läuft.", old: "Die neue Fassung ist nicht gestartet, die alte läuft wieder.",
+  gone: "Die Brücke meldet sich nicht. Mit ihrem WLAN verbinden und diese Seite neu laden. Bleibt sie weg, einmal stromlos machen: Dann startet wieder die alte Fassung.",
+  "ap-only": "Nur im WLAN der Brücke möglich, nicht über das andere WLAN.", "foreign-origin": "Von dieser Adresse nicht erlaubt.",
+  "no-image": "Das ist keine Firmware-Datei.", "wrong-chip": "Diese Datei ist für einen anderen Chip.",
+  "wrong-project": "Diese Datei ist keine Firmware der Brücke.", "too-large": "Die Datei ist zu groß.",
+  damaged: "Die Datei ist beschädigt. Es wurde nichts umgestellt.", "connection-lost": "Verbindung unterbrochen. Es wurde nichts umgestellt.",
+  err: "Fehlgeschlagen, es wurde nichts umgestellt: "
+};
+const en = {
+  h: "Update the bridge", a: "To the app", b: "Update",
+  p: "Choose the firmware.bin for this board. This only works on the bridge's own Wi-Fi. Stay connected and do not switch off until it is done.",
+  send: "Uploading …", wait: "Uploaded and checked. The bridge restarts, please stay on its Wi-Fi …",
+  ok: "Done, the new version is running.", old: "The new version did not start, the old one is running again.",
+  gone: "The bridge does not answer. Connect to its Wi-Fi and reload this page. If it stays away, cut its power once: the old version then starts again.",
+  "ap-only": "Only possible on the bridge's own Wi-Fi, not over the other one.", "foreign-origin": "Not allowed from this address.",
+  "no-image": "This is not a firmware file.", "wrong-chip": "This file is for another chip.",
+  "wrong-project": "This file is not a firmware of the bridge.", "too-large": "The file is too large.",
+  damaged: "The file is damaged. Nothing was changed over.", "connection-lost": "Connection lost. Nothing was changed over.",
+  err: "Failed, nothing was changed over: "
+};
+const t = navigator.language.startsWith("de") ? de : en;
+const $ = (id) => document.getElementById(id);
+if (t === en) document.documentElement.lang = "en";
+for (const id of ["h", "p", "b", "a"]) $(id).textContent = t[id];
+const say = (s) => { $("s").textContent = s; };
+async function info() {
+  const c = new AbortController(), k = setTimeout(() => c.abort(), 3000);
+  try { return (await (await fetch("/api/info", { cache: "no-store", signal: c.signal })).json()).app; }
+  catch { return null; }
+  finally { clearTimeout(k); }
+}
+info();  // confirms a new version that is still on trial
+function done(s) { say(s); $("b").disabled = false; $("g").hidden = true; }
+async function wait(id) {
+  say(t.wait);
+  await new Promise((r) => setTimeout(r, 4000));  // the old version still answers for a second
+  for (let i = 0; i < 40; i++) {
+    const app = await info();
+    if (app) return done(app === id ? t.ok : t.old);
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  done(t.gone);
+}
+$("b").onclick = () => {
+  const file = $("f").files[0];
+  if (!file) return;
+  $("b").disabled = true; $("g").hidden = false; $("g").value = 0; say(t.send);
+  const x = new XMLHttpRequest();
+  x.upload.onprogress = (e) => { $("g").value = e.loaded / e.total; };
+  x.onload = () => x.status === 200 ? wait(x.responseText) : done(t[x.responseText] ?? t.err + x.responseText);
+  x.onerror = () => done(t["connection-lost"]);
+  x.open("POST", "/api/update");
+  x.setRequestHeader("Content-Type", "application/octet-stream");
+  x.send(file);
+};
+</script>
+</html>
