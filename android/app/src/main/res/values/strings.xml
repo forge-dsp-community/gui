@@ -10,4 +10,10 @@
     <string name="note_no_answer">The Forge does not answer</string>
     <string name="perm_control">control the Forge DSP</string>
     <string name="perm_control_desc">Send commands to the Forge DSP at the USB port and receive its answers and events.</string>
+    <string name="perm_level">change levels of the Forge DSP</string>
+    <string name="perm_level_desc">Move the level of a target of the Forge DSP (e.g. the subwoofer) in steps, e.g. with a rotary knob of the head unit.</string>
+    <string name="level_overlay">Sub %1$s dB</string>
+    <string name="level_overlay_max">Sub %1$s dB (max)</string>
+    <string name="abs_level_by_rom">the full level is up to the system here, the app cannot check it; if it stays quiet at the top, Android attenuates as well</string>
+    <string name="rom_volume_warning">The system of the head unit already sets the Forge master. Two controls would write to it. Choose the mode again to switch it on all the same.</string>
 </resources>

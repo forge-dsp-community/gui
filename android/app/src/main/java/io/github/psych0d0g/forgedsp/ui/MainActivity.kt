@@ -70,10 +70,40 @@ class MainActivity : ComponentActivity() {
         done(runCatching { contentResolver.openOutputStream(uri)!!.use { it.write(data) } }.exceptionOrNull()?.message ?: "")
     }
 
+    // #49: GALA speed from GPS, asked when the source is switched on
+    private val locationPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
+        val granted = r[Manifest.permission.ACCESS_FINE_LOCATION] == true
+        service?.locationAnswered(granted)
+    }
+    fun askLocation() {
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) { service?.locationAnswered(true); return }
+        runCatching { locationPermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        visible = true
+        // #63: the Forge came back while the GUI was in the background and the port stayed with the ROM
+        service?.let { if (it.status == ForgeService.Status.SEARCHING) { ForgeService.start(this); it.connect() } }
+    }
+    override fun onStop() {
+        visible = false
+        super.onStop()
+    }
+
+    // in front: the service may take the location now (foreground type location, #49)
+    override fun onResume() {
+        super.onResume()
+        service?.refreshForeground()
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     companion object {
         /** the activity created last: only its GUI talks to the Forge (gui-ng#42) */
         @Volatile var current: MainActivity? = null
+        /** the GUI is on the screen (#63) */
+        @Volatile var visible = false
+            private set
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

@@ -24,6 +24,8 @@
   import Biquads from "./pages/Biquads.svelte";
   import SdCard from "./pages/SdCard.svelte";
   import Settings from "./pages/Settings.svelte";
+  import Camilla from "./pages/Camilla.svelte";
+  import { camilla, startCamillaWatch } from "./lib/camilla/state.svelte";
   import { i18n, setLang, t, tk, tx } from "./lib/i18n/index.svelte";
 
   const version = __APP_VERSION__;
@@ -32,11 +34,13 @@
   let theme = $state<"dark" | "light" | "">("");
 
   // navigation in the order of the signal path, then control, then tools
-  const NAV: { group: string; items: { id: PageId; label: string }[] }[] = [
+  // CamillaDSP (#48): only in the Android app, once its websocket on localhost answered
+  const NAV: { group: string; items: { id: PageId; label: string }[] }[] = $derived([
     // the Android app (#29) starts at "car", which takes the place of the overview there; elsewhere
     // only the overview (the car page stays reachable with ?page=car for a look in the browser)
     { group: tk("common.device"), items: isAndroid() ? [{ id: "car" as const, label: tk("car.title") }] : [{ id: "overview" as const, label: tk("common.overview") }] },
     { group: tk("app.signalPath"), items: [
+      ...(camilla.seen ? [{ id: "camilla" as const, label: "CamillaDSP" }] : []),
       { id: "mixer", label: tk("common.mixer") }, { id: "filters", label: tk("common.filtersEQ") }, { id: "delay", label: tk("common.delay") }] },
     { group: tk("app.control"), items: [{ id: "modc", label: tk("common.controlBlocks") }, { id: "presets", label: tk("common.presets") },
       { id: "biquads", label: tk("common.biquadAllocation") }] },
@@ -44,7 +48,7 @@
       { id: "diagnose", label: tk("common.diagnostics") }, { id: "sdcard", label: tk("common.memoryCard") }, { id: "firmware", label: tk("common.firmware") },
       { id: "device", label: tk("device.title") }, { id: "settings", label: tk("common.settings") },
       { id: "console", label: tk("common.console") }] },
-  ];
+  ]);
 
   onMount(async () => {
     theme = (localStorage.getItem("theme") as "dark" | "light" | null) ?? "";
@@ -73,6 +77,7 @@
         if (app.page !== "car") { app.page = "car"; return true; }
         return false;
       };
+      startCamillaWatch();   // #48: the menu item shows once camilladsp answers on localhost
       if (androidPresent()) await connect("usb");
       return;
     }
@@ -207,6 +212,7 @@
           <p class="muted num">{app.progress.current}</p>
         </section>
       </div>
+    {:else if app.page === "camilla"}<Camilla /><!-- independent of the Forge (#48) -->
     {:else if !online && app.page !== "console" && !app.bootWait}
       <div class="center">
         <section class="panel welcome">

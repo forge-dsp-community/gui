@@ -17,7 +17,8 @@ import kotlinx.coroutines.launch
  *            "error" = why not sent)
  *   events:  action ….action.EVENT, extra "line" (every #-line of the Forge, e.g. preset.loaded)
  *
- * Answers and events are sent only to apps that hold the permission.
+ * Answers and events are sent only to apps that hold the permission. Everything can be read; of the system
+ * and the presets only system.kmh and preset.select can be set (#57, [allowed]).
  */
 class CommandReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
@@ -28,6 +29,7 @@ class CommandReceiver : BroadcastReceiver() {
         val err = when {
             svc == null -> "service not running"
             Line.requestRegister(line) == null || line.any { it == '\r' || it == '\n' } -> "not a request line"
+            !allowed(line) -> "not allowed for other apps"
             svc.quiet -> "busy (firmware update)"
             svc.status != ForgeService.Status.ONLINE -> "not connected"
             else -> null
@@ -44,6 +46,17 @@ class CommandReceiver : BroadcastReceiver() {
     }
 
     companion object {
+        private val MAY_SET = setOf("system.kmh", "preset.select")
+
+        /** #57: no bootloader, factory reset, erased or overwritten preset by another app. The Forge knows a
+         *  word by its first two letters ("set.1 sy.bo=1" is system.boot), so these count here as well. */
+        fun allowed(line: String): Boolean {
+            if (!line.trimStart().startsWith("set", ignoreCase = true)) return true
+            val reg = Line.requestRegister(line)?.lowercase() ?: return false
+            if (reg in MAY_SET) return true
+            return reg.filter { it.isLetter() }.take(2) !in setOf("sy", "pr")
+        }
+
         const val PERMISSION = "io.github.psych0d0g.forgedsp.permission.CONTROL"
         const val ACTION_SEND = "io.github.psych0d0g.forgedsp.action.SEND"
         const val ACTION_ANSWER = "io.github.psych0d0g.forgedsp.action.ANSWER"

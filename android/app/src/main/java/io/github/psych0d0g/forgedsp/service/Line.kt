@@ -26,12 +26,14 @@ data class Line(val kind: Char, val device: Int, val register: String, val value
             val n = l.register.removePrefix("modc.").toIntOrNull() ?: return null
             val p = l.value?.trim()?.removePrefix("[")?.removeSuffix("]")?.split(',') ?: return null
             if (p.size < 8) return null
-            return Modc(n, p[0].trim().toIntOrNull() ?: 0, p[1].trim().toIntOrNull() ?: 0, (3..6).map { p[it].trim().toIntOrNull() ?: 0 })
+            return Modc(n, p[0].trim().toIntOrNull() ?: 0, p[1].trim().toIntOrNull() ?: 0, (3..6).map { p[it].trim().toIntOrNull() ?: 0 },
+                flags = p[2].trim(), sets = p[7].trim())
         }
     }
 }
 
-data class Modc(val n: Int, val enable: Int, val type: Int, val events: List<Int>)
+/** flags, sets: the 4-byte fields as hex text ("1E0C0000", first byte first) */
+data class Modc(val n: Int, val enable: Int, val type: Int, val events: List<Int>, val flags: String = "", val sets: String = "")
 
 /** the master volume: the first enabled volume block (type 16) with event 1, as the GUI (master.ts) */
 fun masterEvents(blocks: List<Modc>): List<Int>? {

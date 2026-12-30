@@ -6,8 +6,12 @@ import android.webkit.WebView
 import androidx.lifecycle.lifecycleScope
 import io.github.psych0d0g.forgedsp.service.AbsoluteVolume
 import io.github.psych0d0g.forgedsp.service.ForgeService
+import io.github.psych0d0g.forgedsp.R
+import io.github.psych0d0g.forgedsp.service.HeadUnit
+import io.github.psych0d0g.forgedsp.service.HostLink
 import io.github.psych0d0g.forgedsp.service.VolumeMode
 import io.github.psych0d0g.forgedsp.service.Settings
+import io.github.psych0d0g.forgedsp.service.SpeedSource
 import io.github.psych0d0g.forgedsp.update.Updater
 import io.github.psych0d0g.forgedsp.usb.UsbLink
 import kotlinx.coroutines.delay
@@ -71,8 +75,11 @@ class Bridge(private val act: MainActivity, private val web: WebView) {
         android.util.Log.i("ForgeAct", "open act=${act.hashCode()} bridge=${hashCode()} web=${web.hashCode()}")
         act.lifecycleScope.launch {
             val err = try {
-                val driver = UsbLink.find(act) ?: throw IllegalStateException("no Forge at the USB port")
-                if (!UsbLink.permit(act, driver.device)) throw IllegalStateException("USB permission refused")
+                // gui#64: through the host service of the ROM no USB permission is needed (it holds the port)
+                if (!HostLink.available(act)) {
+                    val driver = UsbLink.find(act) ?: throw IllegalStateException("no Forge at the USB port")
+                    if (!UsbLink.permit(act, driver.device)) throw IllegalStateException("USB permission refused")
+                }
                 ForgeService.start(act)
                 val s = withTimeoutOrNull(5000) { while (act.service == null) delay(50); act.service }
                     ?: throw IllegalStateException("service not available")
@@ -108,6 +115,15 @@ class Bridge(private val act: MainActivity, private val web: WebView) {
     @JavascriptInterface
     fun recover() { svc?.recover() }
 
+    /** gui#64: the app talks to the Forge through the host service of the ROM (not while an update runs
+     *  over USB directly) */
+    @JavascriptInterface
+    fun host(): Boolean = svc?.let { it.hostMode && !it.direct } ?: HostLink.available(act)
+
+    /** gui#64: the firmware update is through: the port goes back to the host service (no-op without it) */
+    @JavascriptInterface
+    fun portDone() { svc?.endDirect("update done") }
+
     /** the GUI lets go; the service keeps the connection */
     @JavascriptInterface
     fun close() { svc?.detachGui(this); inbox.clear() }
@@ -122,26 +138,66 @@ class Bridge(private val act: MainActivity, private val web: WebView) {
     @JavascriptInterface
     fun settings(): String {
         val s = svc
-        val o = JSONObject((s?.settings ?: Settings.load(act)).toJson())
+        val o = JSONObject((s?.settings ?: Settings.load(act).forTransport(HostLink.available(act))).toJson())
         o.put("status", s?.status?.name ?: "STOPPED")
+        // gui#64: through the host service of the ROM; volume and external levels are the ROM's there
+        o.put("host", s?.hostMode ?: HostLink.available(act))
         o.put("master", s?.master?.let { org.json.JSONArray(it) } ?: JSONObject.NULL)
         o.put("masterValue", s?.masterValue ?: JSONObject.NULL)
+        // #60: the volume coupling of the ROM: its state (null = none) and whether it sets the master
+        val rom = HeadUnit.volumeState(act)
+        o.put("romVolume", rom ?: JSONObject.NULL)
+        o.put("romControlsVolume", HeadUnit.controlsVolume(rom))
         // absolute volume (#31): only as a privileged system app
         o.put("absoluteAvailable", AbsoluteVolume.available(act))
         o.put("absoluteActive", s?.absolute?.active == true)
         o.put("absoluteError", s?.absolute?.error ?: "")
+        // GALA speed from GPS (#49)
+        val g = s?.gps
+        val sent = s?.kmhSentAt ?: 0L
+        o.put("gps", JSONObject().put("state", if (s?.settings?.speedSource == SpeedSource.GPS) (g?.state?.name ?: "OFF") else "OFF")
+            .put("kmh", g?.kmh() ?: JSONObject.NULL)
+            .put("sentMs", if (sent > 0) android.os.SystemClock.elapsedRealtime() - sent else JSONObject.NULL)
+            .put("galaCommand", s?.galaTimeout != null))
+        // external level controls (#50): base, offset and scale of the target "sub"
+        o.put("extLevelState", s?.level?.snapshot() ?: JSONObject.NULL)
+        o.put("overlayAllowed", android.os.Build.VERSION.SDK_INT < 23 || android.provider.Settings.canDrawOverlays(act))
         return o.toString()
     }
 
+    /** #60: the mode the user was warned about */
+    private var warned: VolumeMode? = null
+    private var warnedAt = 0L
+
     @JavascriptInterface
     fun setSettings(json: String): String {
-        val cur = svc?.settings ?: Settings.load(act)
-        val s = runCatching { Settings.fromJson(json, cur) }.getOrElse { return it.message ?: "bad settings" }
+        val viaHost = svc?.hostMode ?: HostLink.available(act)
+        val cur = (svc?.settings ?: Settings.load(act)).forTransport(viaHost)
+        var s = runCatching { Settings.fromJson(json, cur) }.getOrElse { return it.message ?: "bad settings" }
+        // gui#64: through the host service the volume is the ROM's (review H3)
+        if (s.volumeMode != VolumeMode.OFF && viaHost)
+            return "the volume is the system's here (host service)"
         if (s.volumeMode == VolumeMode.ABSOLUTE && cur.volumeMode != VolumeMode.ABSOLUTE && !AbsoluteVolume.available(act))
             return "absolute volume needs the app as a privileged system app"
+        // #60: the ROM sets the master: a warning first, the same mode chosen again switches it on all the same
+        if (s.volumeMode != VolumeMode.OFF && !s.forceVolume && HeadUnit.controlsVolume(HeadUnit.volumeState(act))) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (warned != s.volumeMode || now - warnedAt > 60_000) {
+                warned = s.volumeMode; warnedAt = now
+                return act.getString(R.string.rom_volume_warning)
+            }
+            s = s.copy(forceVolume = true)
+        }
+        warned = null
         svc?.updateSettings(s) ?: Settings.save(act, s)
+        // #49: the location permission only now, when GPS is switched on
+        if (s.speedSource == SpeedSource.GPS && cur.speedSource != SpeedSource.GPS) web.post { act.askLocation() }
         return ""
     }
+
+    /** external level control (#50): the offset of the target back to 0 */
+    @JavascriptInterface
+    fun resetLevel() { svc?.level?.reset() }
 
     /** read the volume block again (after the control blocks changed) */
     @JavascriptInterface

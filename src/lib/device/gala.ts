@@ -57,3 +57,14 @@ export function galaBoost(p: GalaParams, kmh: number): { vol: number; bass: numb
 export function galaFullAt(p: GalaParams): number | null {
   return p.volSlope > 0 ? Math.round(p.start + p.volMax / p.volSlope * 10) : null;
 }
+
+/** what the GALA page shows about the speed of the Android app (#49): the feed sends only with a fix and a
+ *  GALA block on the command source; the test speed of the page would fight with it */
+export function gpsFeedView(f: { state: string; kmh: number | null; sentMs: number | null; galaCommand: boolean } | undefined, source: number):
+  { sending: boolean; kmh: number | null; hint: "none" | "otherSource" | "noBlock" | "waiting" | "sending" } {
+  if (!f || f.state === "OFF") return { sending: false, kmh: null, hint: "none" };
+  if (source !== 0) return { sending: false, kmh: f.kmh, hint: "otherSource" };
+  if (!f.galaCommand) return { sending: false, kmh: f.kmh, hint: "noBlock" };
+  const sending = f.state === "FIX" && f.kmh !== null && f.sentMs !== null && f.sentMs < 3000;
+  return { sending, kmh: f.kmh, hint: sending ? "sending" : "waiting" };
+}

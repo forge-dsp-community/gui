@@ -20,12 +20,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
@@ -37,6 +41,12 @@ import java.util.concurrent.CopyOnWriteArrayList
  * from the Forge; its own requests and the service's are told apart by register (both match
  * answers strictly). During a firmware update (the GUI sent system.boot or raw bytes) the service
  * sends nothing.
+ *
+ * gui#64: on a head unit whose ROM has the Forge host service ([HostLink]) the service talks through it
+ * instead of the USB port: lines go to IForgeHost.command, events come from its callback; the rate, the
+ * handshake and the keepalive are the host's. The volume bridge ([VolumeControl]) and the external level
+ * controls ([LevelControl]) are off there (the ROM does both). A firmware update releases the port of the
+ * host ([startDirect]) and runs over USB directly as before; afterwards the host takes it back.
  */
 class ForgeService : Service() {
     enum class Status { SEARCHING, NO_PERMISSION, CONNECTING, ONLINE, NO_ANSWER }
@@ -46,6 +56,14 @@ class ForgeService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val binder = LocalBinder()
     @Volatile private var link: UsbLink? = null
+    /** gui#64: the host service of the ROM; null = USB-serial (decided once, in onCreate) */
+    var host: HostLink? = null
+        private set
+    val hostMode get() = host != null
+    /** a firmware update over USB directly while the host released the port */
+    @Volatile var direct = false
+        private set
+    private val viaHost get() = host != null && !direct
     @Volatile var status = Status.SEARCHING
         private set
     @Volatile var quiet = false
@@ -57,10 +75,16 @@ class ForgeService : Service() {
     @Volatile var settings: Settings = Settings()
         private set
     private var volume: VolumeControl? = null
+    /** external level controls (#50, [LevelReceiver]) */
+    var level: LevelControl? = null
+        private set
     /** events of the volume block that make the master, null = none */
     @Volatile var master: List<Int>? = null
         private set
     @Volatile var masterValue: Int? = null
+        private set
+    /** start value of the master event (event.N.init, the Forge sets the master to it when it starts); null = unknown */
+    @Volatile var masterInit: Int? = null
         private set
     private var lastLine = 0L
     private val connectLock = Mutex()
@@ -82,6 +106,8 @@ class ForgeService : Service() {
     }
     private val waiters = CopyOnWriteArrayList<Waiter>()
     private val lineBuf = StringBuilder()
+    /** #54, #58: every set line on its way, to tell whose the confirmation is and what it confirms */
+    private val setWrites = SetWrites<Waiter>()
 
     private fun onBytes(b: ByteArray) {
         lastLine = System.currentTimeMillis()
@@ -108,32 +134,69 @@ class ForgeService : Service() {
     /** handles one line; true if a request of the service or of another app took it */
     private fun onLine(l: Line): Boolean {
         var taken = false
-        for (w in waiters) if (w.takes(l)) {
+        val set = setWrites.answered(l)
+        for (w in waiters) if (if (set != null) w === set.waiter else w.takes(l)) {
             synchronized(w.lines) { w.lines.add(l) }
             w.last = System.currentTimeMillis()
             if (!w.wild) w.done.complete(Unit)
             taken = true
         }
+        // the late answer of a request that gave up is not the GUI's either
+        if (set?.waiter != null) taken = true
         if (l.isEvent) CommandReceiver.event(this, l.raw)
-        if (master?.any { l.register == "event.$it.value" } == true) l.value?.trim()?.toIntOrNull()?.let { masterValue = it; notifyState(); volume?.onMaster(it) }
+        if (l.isEvent && l.register == "preset.loaded") level?.onPresetLoaded(l.value)
+        // device 1 only: the others of an RS485 chain have their own master
+        if (l.device == 1 && master?.any { l.register == "event.$it.value" } == true) {
+            if (set != null) {
+                // #54: "*" carries no value, that of the confirmed line counts
+                if (l.kind == '*' && set.value in 0..255) masterIs(set.value!!, set.own)
+            } else l.value?.trim()?.toIntOrNull()?.let {
+                // #61: a poll answered while newer values are on their way is out of date: it pulled the
+                // Android volume back while the knob was still turning
+                if (!masterBusy) masterIs(it, own = false)
+            }
+        }
+        if (restarts(l)) scope.launch { readMaster() }
         return taken
     }
 
-    /** writes one line or raw bytes; serialised, the port takes one write at a time */
+    private fun masterIs(v: Int, own: Boolean) {
+        if (!own && v != masterValue) { masterForeign++; masterLast = null }
+        masterValue = v
+        notifyState()
+        if (!own) volume?.onMaster(v)
+    }
+
+    @Volatile private var uptimeS = -1L
+    /** #57: another preset, or the Forge started again: the volume block and the master may be others */
+    private fun restarts(l: Line): Boolean {
+        if (l.isEvent) return l.register == "preset.loaded" || l.register == "system.boot"
+        if (l.kind != '<' || l.register != "system.uptime") return false
+        val s = l.value?.let { Regex("""\d+""").find(it) }?.value?.toLongOrNull() ?: return false
+        val back = s < uptimeS
+        uptimeS = s
+        return back
+    }
+
+    /** writes one line or raw bytes; serialised, the port takes one write at a time. own: a line of the
+     *  service itself, not of the GUI or another app (#54) */
     @Synchronized
-    private fun send(data: ByteArray): Boolean {
+    private fun send(data: ByteArray, own: Boolean = true, sets: List<Waiter> = emptyList()): Boolean {
         val l = link ?: return false
+        // before the write: the answer may come before write() returns
+        if (!quiet) setWrites.sent(String(data, Charsets.ISO_8859_1), own, sets)
         return runCatching { l.write(data) }.isSuccess
     }
 
     /** a request of the service (or of another app): its answer lines; wildcard registers until quiet */
     suspend fun request(line: String, timeoutMs: Long = 1500, fromOutside: Boolean = false): List<Line> {
+        if (viaHost) return if (status != Status.ONLINE && !fromOutside) emptyList() else hostRequest(line, timeoutMs)
         if (quiet || status != Status.ONLINE && !fromOutside && status != Status.CONNECTING) return emptyList()
         val reg = Line.requestRegister(line) ?: return emptyList()
         val w = Waiter(reg, line.trimStart().startsWith("set"))
         waiters.add(w)
         try {
-            if (!send((line.trimEnd() + "\r\n").toByteArray(Charsets.ISO_8859_1))) return emptyList()
+            if (!send((line.trimEnd() + "\r\n").toByteArray(Charsets.ISO_8859_1), own = !fromOutside, sets = if (w.isSet) listOf(w) else emptyList())) return emptyList()
             if (w.wild) {
                 val start = System.currentTimeMillis()
                 while (true) {
@@ -146,15 +209,62 @@ class ForgeService : Service() {
             } else withTimeoutOrNull(timeoutMs) { w.done.await() }
         } finally {
             waiters.remove(w)
+            setWrites.gaveUp(w)
         }
         return synchronized(w.lines) { w.lines.toList() }
     }
+
+    /** several set lines in one write (the Forge then saves its values frame once, #50); the answer
+     *  lines of each, in order */
+    suspend fun requestBatch(lines: List<String>, timeoutMs: Long = 1500): List<List<Line>> {
+        if (viaHost) return if (status != Status.ONLINE) emptyList() else lines.map { hostRequest(it, timeoutMs) }
+        return collect(post(lines) ?: return emptyList(), timeoutMs)
+    }
+
+    /** the lines out in one write, without waiting; null = not sent */
+    private fun post(lines: List<String>): List<Waiter>? {
+        if (quiet || status != Status.ONLINE) return null
+        val ws = lines.map { l -> Waiter(Line.requestRegister(l) ?: return null, l.trimStart().startsWith("set")) }
+        waiters.addAll(ws)
+        val bytes = lines.joinToString("") { it.trimEnd() + "\r\n" }.toByteArray(Charsets.ISO_8859_1)
+        if (send(bytes, sets = ws.filter { it.isSet })) return ws
+        drop(ws)
+        return null
+    }
+
+    private suspend fun collect(ws: List<Waiter>, timeoutMs: Long): List<List<Line>> {
+        try {
+            withTimeoutOrNull(timeoutMs) { for (w in ws) w.done.await() }
+        } finally {
+            drop(ws)
+        }
+        return ws.map { w -> synchronized(w.lines) { w.lines.toList() } }
+    }
+
+    private fun drop(ws: List<Waiter>) {
+        waiters.removeAll(ws.toSet())
+        ws.forEach { setWrites.gaveUp(it) }
+    }
+
+    /** a request through the host service: its answer lines (none when refused or not connected) */
+    private suspend fun hostRequest(line: String, timeoutMs: Long): List<Line> {
+        val h = host ?: return emptyList()
+        val a = HostLines.classify(line) as? HostLines.Action.Forward ?: return emptyList()
+        val r = withContext(Dispatchers.IO) { h.command(a.line, maxOf(timeoutMs.toInt(), 100)) }
+        if (r is HostLink.Result.Refused) android.util.Log.w("ForgeSvc", "host refused '$line': ${r.why}")
+        return (r as? HostLink.Result.Lines)?.lines?.mapNotNull { Line.parse(it) } ?: emptyList()
+    }
+
+    /** a line for the GUI only, as if the Forge sent it (e.g. levels the service wrote, #50) */
+    fun toGui(line: String) { gui?.invoke((line + "\r\n").toByteArray(Charsets.ISO_8859_1)) }
 
     // --- connection ---------------------------------------------------------------------------------
     /** looks for the Forge and connects (without asking for the permission: the activities do that) */
     fun connect() {
         scope.launch {
             connectLock.withLock {
+                // gui#64: the host connects; only its state matters
+                if (viaHost) { onHostState(host?.state() ?: 0, force = true); return@withLock }
                 if (link != null && status == Status.ONLINE) return@withLock
                 val driver = UsbLink.find(this@ForgeService)
                 if (driver == null) { setStatus(Status.SEARCHING); return@withLock }
@@ -181,6 +291,7 @@ class ForgeService : Service() {
      *  in the app (the GUI switching it as well while the service connected left both sides apart) */
     @Volatile private var lastRecover = 0L
     fun recover() {
+        if (viaHost) return   // the host finds the rate
         scope.launch {
             connectLock.withLock {
                 if (link == null || quiet) return@withLock
@@ -201,26 +312,41 @@ class ForgeService : Service() {
         send("\r\n".toByteArray())
         // the Forge may be at the fast rate of an earlier session (back to 38400 after 30 s)
         var ok = ping()
-        if (!ok) { l.setBaud(FAST); ok = ping() }
-        if (!ok) { l.setBaud(38400); ok = ping() }
+        if (!ok) { if (!l.setBaud(FAST)) return; ok = ping() }
+        if (!ok) { if (!l.setBaud(38400)) return; ok = ping() }
+        // #62: unplugged meanwhile: onGone has set the status, the next attach connects again
+        if (link !== l) return
         if (!ok) { setStatus(Status.NO_ANSWER); return }
         if (l.baud != FAST && request("set.1 system.baud.usb=${FAST / 1200}", 1000).any { it.kind == '*' }) {
             delay(30)
-            l.setBaud(FAST)
-            if (!ping()) l.setBaud(38400)
+            if (!l.setBaud(FAST)) return
+            if (!ping() && !l.setBaud(38400)) return
         }
         readMaster()
+        if (link !== l) return
         foreground()
         setStatus(Status.ONLINE)
         startKeepalive()
         volume?.onConnected()
+        level?.onConnected()
     }
 
     /** the volume block and its value (control blocks can change: read again on demand) */
     suspend fun readMaster() {
         val blocks = request("get.1 modc.*", 2500).mapNotNull { Line.modc(it) }
+        // no answer (busy line, GUI in a firmware update): keep what is known; before, the master went
+        // to null and every volume mode stopped (setMaster does nothing without the block)
+        if (blocks.isEmpty()) {
+            android.util.Log.w("ForgeVol", "readMaster: no modc answer (quiet=$quiet status=$status), kept master $master value $masterValue")
+            return
+        }
         master = masterEvents(blocks)
-        masterValue = master?.firstOrNull()?.let { e -> request("get.1 event.$e.value").firstOrNull { it.kind == '<' }?.value?.trim()?.toIntOrNull() }
+        galaTimeout = SpeedFilter.galaTimeout(blocks)
+        val v = master?.firstOrNull()?.let { e -> request("get.1 event.$e.value").firstOrNull { it.kind == '<' }?.value?.trim()?.toIntOrNull() }
+        if (v != null && !masterBusy || master == null) masterValue = v
+        // port firmware only (the original never answers get event.N.init)
+        masterInit = master?.firstOrNull()?.let { e -> request("get.1 event.$e.init", 800).firstOrNull { it.kind == '<' }?.value?.trim()?.toIntOrNull() }
+        android.util.Log.i("ForgeVol", "readMaster: ${blocks.size} blocks, master events $master value $masterValue init $masterInit")
         notifyState()
     }
 
@@ -241,30 +367,149 @@ class ForgeService : Service() {
         android.util.Log.i("ForgeSvc", "gone")
         link?.close()
         link = null
-        keepalive?.cancel()
+        setWrites.clear()
+        uptimeS = -1
         setStatus(Status.SEARCHING)
         guiGone?.invoke()
+        // last: a handshake of the keepalive may be what called this (#62)
+        keepalive?.cancel()
     }
 
     // --- master volume ------------------------------------------------------------------------------
+    private val masterLock = Any()
     private var masterJob: Job? = null
-    @Volatile private var masterWant: Int? = null
+    private var masterWant: Int? = null
+    private var masterRetried = false
+    /** masterWant is the rest of a way up, not a new value */
+    private var masterRamp = false
+    private val masterKick = Channel<Unit>(Channel.CONFLATED)
+    @Volatile private var masterLast: Int? = null
+    /** where the master is going: the value set last while it is on its way, else the master. Steps start from
+     *  here, else the steps of a fast turn get lost */
+    val masterGoal: Int? get() = (if (masterBusy) masterLast else null) ?: masterValue
+    /** own master writes the Forge has not answered yet */
+    private val masterOpen = java.util.concurrent.atomic.AtomicInteger()
+    /** counts the changes of the master by others (GUI, other apps, the Forge) */
+    @Volatile private var masterForeign = 0
+    private val masterBusy get() = masterOpen.get() > 0 || synchronized(masterLock) { masterWant != null }
 
-    /** sets the master (event value 0..255); the latest value wins, at most one write per 60 ms */
+    /**
+     * Sets the master (event value 0..255). #61: every step is to be heard while the knob turns, so a value
+     * goes out every [MASTER_PACE_MS] without waiting for the confirmation of the one before (at most
+     * [MASTER_OPEN] on their way; the answers behind a slow request came up to 800 ms later); of the values
+     * within one pace the latest wins. A long way up goes in short steps ([masterStep], #57). If the last
+     * value is not confirmed it goes out once more.
+     */
     fun setMaster(value: Int) {
         if (master == null) return
-        masterWant = value.coerceIn(0, 255)
-        if (masterJob?.isActive == true) return
-        masterJob = scope.launch {
-            while (true) {
-                val v = masterWant ?: break
-                masterWant = null
-                for (e in master ?: break) request("set.1 event.$e.value=$v", 800)
-                masterValue = v
-                notifyState()
-                delay(60)
+        synchronized(masterLock) {
+            masterWant = value.coerceIn(0, 255)
+            masterLast = masterWant
+            masterRetried = false
+            masterRamp = false
+            // decided under the lock: before, a value set while the job was ending got lost (#57)
+            if (masterJob == null) masterJob = scope.launch { writeMaster() }
+        }
+        masterKick.trySend(Unit)
+    }
+
+    private suspend fun writeMaster() {
+        val open = ArrayDeque<kotlinx.coroutines.Deferred<Boolean>>()
+        var sent = masterValue ?: 0
+        var foreign = masterForeign
+        while (true) {
+            val want = synchronized(masterLock) {
+                // the GUI moved the master while it was on its way up: the GUI's value stays
+                if (masterRamp && foreign != masterForeign) masterWant = null
+                masterRamp = false
+                masterWant.also { masterWant = null }
+            }
+            if (want == null) {
+                // nothing newer: the next answer or a new value, whichever comes first
+                var ok = true
+                if (open.isNotEmpty()) {
+                    ok = select<Boolean?> { open.first().onAwait { it }; masterKick.onReceive { null } } ?: continue
+                    open.removeFirst()
+                }
+                if (!ok && open.isEmpty()) {
+                    android.util.Log.w("ForgeVol", "setMaster $sent: no confirmation (quiet=$quiet status=$status), master stays $masterValue")
+                    // not over a change somebody else made since
+                    if (status == Status.ONLINE && !quiet && foreign == masterForeign)
+                        synchronized(masterLock) { if (masterWant == null && !masterRetried) { masterWant = sent; masterRetried = true } }
+                    // the next steps start from what the Forge has
+                    sent = masterValue ?: 0
+                }
+                val end = synchronized(masterLock) { (masterWant == null && open.isEmpty()).also { if (it) masterJob = null } }
+                if (end) return
+                continue
+            }
+            // the GUI moved the master meanwhile: the way up starts there
+            if (foreign != masterForeign) { foreign = masterForeign; sent = masterValue ?: sent }
+            val v = masterStep(sent, want)
+            if (v != want) synchronized(masterLock) { if (masterWant == null) { masterWant = want; masterRamp = true } }
+            while (open.size >= MASTER_OPEN) open.removeFirst().await()
+            sent = v
+            masterOpen.incrementAndGet()
+            val lines = (master ?: emptyList()).map { "set.1 event.$it.value=$v" }
+            // sent here, in order; only the answers are waited for aside
+            val ws = if (viaHost) null else post(lines)
+            open.addLast(scope.async {
+                try {
+                    val ans = when {
+                        viaHost -> requestBatch(lines, MASTER_WAIT_MS)
+                        ws != null -> collect(ws, MASTER_WAIT_MS)
+                        else -> emptyList()
+                    }
+                    val ok = lines.isNotEmpty() && ans.size == lines.size && ans.all { a -> a.any { it.kind == '*' } }
+                    if (ok && viaHost) masterIs(v, own = true)
+                    ok
+                } finally { masterOpen.decrementAndGet() }
+            })
+            delay(MASTER_PACE_MS)
+        }
+    }
+
+    // --- GALA speed from GPS (#49) -------------------------------------------------------------------
+    /** timeout (0.1 s) of the GALA block on the command source, null = none: then nothing is sent */
+    @Volatile var galaTimeout: Int? = null
+        private set
+    var gps: GpsSpeed? = null
+        private set
+    /** elapsedRealtime of the last set system.kmh the Forge confirmed, 0 = none */
+    @Volatile var kmhSentAt = 0L
+        private set
+    private var speedJob: Job? = null
+
+    /** source GPS: listen and send the speed within the timeout of the block; only with a valid fix
+     *  (without one nothing goes out and the firmware falls back to 0 km/h) */
+    private fun applySpeed(s: Settings) {
+        val g = gps ?: return
+        if (s.speedSource != SpeedSource.GPS) {
+            speedJob?.cancel(); speedJob = null
+            scope.launch(Dispatchers.Main) { g.stop() }
+            return
+        }
+        scope.launch(Dispatchers.Main) {
+            refreshForeground()
+            if (g.start() && !locationInForeground && Build.VERSION.SDK_INT >= 29) g.background()
+        }
+        if (speedJob?.isActive == true) return
+        speedJob = scope.launch {
+            while (isActive) {
+                val t = galaTimeout
+                delay(if (t == null) 1000 else SpeedFilter.interval(t))
+                val k = g.kmh() ?: continue
+                if (t == null || status != Status.ONLINE || quiet) continue
+                if (request("set.1 system.kmh=$k", 800).any { it.kind == '*' }) kmhSentAt = android.os.SystemClock.elapsedRealtime()
             }
         }
+    }
+
+    /** the location permission was answered (activity) */
+    fun locationAnswered(granted: Boolean) {
+        gps?.denied = !granted
+        if (!granted && settings.speedSource == SpeedSource.GPS) gps?.let { scope.launch(Dispatchers.Main) { it.stop(); it.start() } }
+        else applySpeed(settings)
     }
 
     // --- GUI ------------------------------------------------------------------------------------------
@@ -288,34 +533,185 @@ class ForgeService : Service() {
         guiGone = null
         quiet = false
         lastLine = 0
+        hostSplit.clear()
+        // the port back to the host unless a GUI comes back (#42: a recreated activity attaches again at once)
+        if (direct) scope.launch { delay(10_000); if (gui == null) endDirect("GUI gone") }
+        else scope.launch { delay(10_000); leavePort() }
     }
     /** a line of the GUI; set…system.boot starts the bootloader: quiet until the next ordinary line.
      *  #41: a line while the bootloader is being talked to (raw bytes in the last 3 s, e.g. a rate check
      *  of the GUI) keeps it quiet, else the binary answers of the bootloader went into the line parser
      *  and the update stopped ("bootloader no longer answers"). */
     fun guiWrite(data: ByteArray) {
+        if (viaHost) { hostGuiWrite(data); return }
         val text = String(data, Charsets.ISO_8859_1)
         val wasQuiet = quiet
         val boot = Regex("""^\s*set\S*\s+system\.boot""").containsMatchIn(text)
         quiet = boot || (quiet && System.currentTimeMillis() - lastRaw < 3000)
         if (quiet != wasQuiet) android.util.Log.i("ForgeSvc", "quiet $quiet (line)")
-        send(data)
+        send(data, own = false)
     }
     @Volatile private var lastRaw = 0L
     /** raw bytes of the GUI (bootloader): the service keeps quiet */
     fun guiWriteRaw(data: ByteArray) {
+        // gui#64: the bootloader probe of the GUI on connecting; only a Forge the host cannot talk to may sit
+        // in its bootloader (an update that failed): then the port is released and the GUI talks to it directly
+        if (viaHost) { if (status == Status.NO_ANSWER) startDirect(null); return }
         if (!quiet) android.util.Log.i("ForgeSvc", "quiet true (raw ${data.size} bytes)")
         quiet = true
         lastRaw = System.currentTimeMillis()
         send(data)
     }
-    fun setBaud(baud: Int) { runCatching { link?.setBaud(baud) } }
+    fun setBaud(baud: Int) { if (!viaHost) link?.setBaud(baud) }
+
+    // --- host service (gui#64) ------------------------------------------------------------------------
+    private val hostSplit = LineSplitter()
+    /** the GUI's lines one after the other (its answers in order) */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val hostGuiDispatcher = Dispatchers.IO.limitedParallelism(1)
+
+    private fun hostGuiWrite(data: ByteArray) {
+        val lines = synchronized(hostSplit) { hostSplit.feed(data) }
+        for (l in lines) when (val a = HostLines.classify(l)) {
+            HostLines.Action.Skip, HostLines.Action.Drop -> {}
+            is HostLines.Action.Direct -> startDirect(a.line)
+            is HostLines.Action.Forward -> scope.launch(hostGuiDispatcher) {
+                if (direct) { guiWrite((a.line + "\r\n").toByteArray(Charsets.ISO_8859_1)); return@launch }
+                val h = host ?: return@launch
+                when (val r = h.command(a.line, a.timeoutMs)) {
+                    is HostLink.Result.Lines -> {
+                        lastLine = System.currentTimeMillis()
+                        setWrites.sent(a.line, own = false)
+                        for (x in r.lines) { Line.parse(x)?.let { onLine(it) }; toGui(x.trimEnd('\r', '\n')) }
+                    }
+                    is HostLink.Result.Refused -> toGui(HostLines.refusal(a.line, "refused by the host service: ${r.why}"))
+                    HostLink.Result.NotConnected -> {}
+                }
+            }
+        }
+    }
+
+    private fun onHostState(state: Int, force: Boolean = false) {
+        if (direct) return
+        val s = HostLines.status(state)
+        if (s == status && !force) return
+        val was = status
+        if (s != was) setStatus(s)
+        if (s == Status.ONLINE && was != Status.ONLINE) scope.launch { foreground(); readMaster() }
+    }
+
+    /** an event line (#) of the Forge from the host: as if it came from the port */
+    private fun onHostEvent(line: String) {
+        if (direct) return
+        onBytes((line.trimEnd('\r', '\n') + "\r\n").toByteArray(Charsets.ISO_8859_1))
+    }
+
+    private var directJob: Job? = null
+    private var renewJob: Job? = null
+
+    /**
+     * Firmware update with the host service: release its port, open the CP2102 here as before (USB
+     * permission asked if needed) and bring the Forge to 38400 (the bootloader measures the rate there);
+     * then the line bootLine (set system.boot) goes out and everything runs as without the host. Without
+     * bootLine (a Forge in its bootloader already) only the port is opened. The release is renewed while it
+     * lasts, at most [DIRECT_MAX_MS]; [endDirect] gives it back.
+     */
+    fun startDirect(bootLine: String?) {
+        val h = host ?: return
+        synchronized(this) { if (direct) return; direct = true }
+        android.util.Log.i("ForgeSvc", "direct over USB (firmware update), boot=${bootLine != null}")
+        val since = System.currentTimeMillis()
+        setStatus(Status.CONNECTING)
+        renewJob = scope.launch {
+            while (isActive) {
+                delay(RELEASE_RENEW_MS)
+                if (System.currentTimeMillis() - since > DIRECT_MAX_MS) { endDirect("took too long"); break }
+                h.releasePort(RELEASE_S)
+            }
+        }
+        directJob = scope.launch {
+            if (!h.releasePort(RELEASE_S)) { endDirect("host did not release the port", fromJob = true); return@launch }
+            delay(300)
+            val driver = UsbLink.find(this@ForgeService) ?: run { endDirect("no CP2102", fromJob = true); return@launch }
+            if (!UsbLink.permit(this@ForgeService, driver.device)) { endDirect("USB permission refused", fromJob = true); return@launch }
+            val ok = connectLock.withLock {
+                if (link == null) link = runCatching {
+                    UsbLink.open(this@ForgeService, driver, 38400, onData = ::onBytes, onGone = ::onGone)
+                }.getOrNull()
+                val l = link ?: return@withLock false
+                if (bootLine != null) {
+                    // the host left the Forge at its rate (fast; back to 38400 only after 30 s without a line)
+                    send("\r\n".toByteArray())
+                    if (!ping()) {
+                        if (!l.setBaud(FAST)) return@withLock false
+                        if (ping()) { request("set.1 system.baud.usb=32", 600); delay(30) }
+                        if (!l.setBaud(38400)) return@withLock false
+                    }
+                    setStatus(Status.ONLINE)
+                }
+                true
+            }
+            if (!ok) { endDirect("USB port could not be opened", fromJob = true); return@launch }
+            if (bootLine != null) guiWrite((bootLine + "\r\n").toByteArray(Charsets.ISO_8859_1))
+        }
+    }
+
+    /** the firmware update is through (GUI) or gave up: close the port, the host takes it back at once */
+    fun endDirect(why: String, fromJob: Boolean = false) {
+        if (!direct) return
+        android.util.Log.i("ForgeSvc", "direct ends: $why")
+        renewJob?.cancel()
+        if (!fromJob) directJob?.cancel()
+        scope.launch {
+            connectLock.withLock {
+                keepalive?.cancel()
+                link?.close()
+                link = null
+                quiet = false
+                synchronized(lineBuf) { lineBuf.setLength(0) }
+                direct = false
+                host?.let { h -> h.releasePort(1); onHostState(h.state(), force = true) }
+            }
+        }
+    }
+
 
     // --- settings, state ------------------------------------------------------------------------------
-    fun updateSettings(s: Settings) {
+    fun updateSettings(new: Settings) {
+        val s = new.forTransport(hostMode).forRom(if (hostMode) null else HeadUnit.volumeState(this))
+        val levelChanged = s.extLevel != settings.extLevel
         settings = s
         Settings.save(this, s)
         volume?.apply(s)
+        applySpeed(s)
+        if (levelChanged) level?.onConfig()
+    }
+
+    /** #60: once the ROM sets the master the app's volume mode goes off, unless the user forced it */
+    private val romVolume by lazy {
+        object : android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                val state = HeadUnit.volumeState(this@ForgeService)
+                android.util.Log.i("ForgeVol", "volume of the ROM: $state")
+                if (settings.forRom(state) != settings) updateSettings(settings)
+            }
+        }
+    }
+
+    /** #63: the GUI is closed and a service of the ROM serves the Forge: the port goes back to it (Android
+     *  attaches the kernel driver again on release). The master stays as it is (#60). */
+    private suspend fun leavePort() {
+        if (hostMode || gui != null || !HeadUnit.leavesPort(this, settings)) return
+        android.util.Log.i("ForgeSvc", "port back to the ROM")
+        connectLock.withLock {
+            if (gui != null) return@withLock
+            keepalive?.cancel()
+            link?.close()
+            link = null
+            setWrites.clear()
+            setStatus(Status.SEARCHING)
+        }
+        if (gui == null && MainActivity.current == null) stopSelf()
     }
 
     fun onStatus(fn: (Status) -> Unit) { statusListeners.add(fn); fn(status) }
@@ -326,7 +722,7 @@ class ForgeService : Service() {
     private fun setStatus(s: Status) {
         android.util.Log.i("ForgeSvc", "status $s quiet=$quiet gui=${gui != null}")
         status = s
-        if (s != Status.ONLINE) volume?.onOffline()
+        if (s != Status.ONLINE) { volume?.onOffline(); level?.onOffline() }
         statusListeners.forEach { it(s) }
         notifyState()
     }
@@ -359,30 +755,71 @@ class ForgeService : Service() {
 
     // --- lifecycle --------------------------------------------------------------------------------------
     @Volatile private var inForeground = false
+    /** the foreground service runs with the type location (#49): GPS also with the GUI closed */
+    @Volatile private var locationInForeground = false
 
     /** foreground with the notification; from Android 14 the type connectedDevice needs the USB
-     * permission first: until then the service runs bound to the GUI and comes forward later */
+     * permission first: until then the service runs bound to the GUI and comes forward later.
+     * #49: with the source GPS and the location permission also the type location; Android refuses it
+     * for a start from the background (boot) before the app was opened: then without it */
     private fun foreground() {
         if (inForeground) return
-        inForeground = runCatching {
-            if (Build.VERSION.SDK_INT >= 29) startForeground(NOTE_ID, note(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-            else startForeground(NOTE_ID, note())
-        }.isSuccess
+        inForeground = startFg(wantLocation())
+    }
+
+    private fun wantLocation() = settings.speedSource == SpeedSource.GPS && gps?.permitted() == true
+
+    private fun startFg(location: Boolean): Boolean {
+        if (Build.VERSION.SDK_INT < 29) return runCatching { startForeground(NOTE_ID, note()) }.isSuccess
+        val base = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        if (location && runCatching { startForeground(NOTE_ID, note(), base or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) }.isSuccess) {
+            locationInForeground = true
+            return true
+        }
+        locationInForeground = false
+        return runCatching { startForeground(NOTE_ID, note(), base) }.isSuccess
+    }
+
+    /** the GUI is in front (or the source changed): take the type location now, Android allows it from the foreground */
+    fun refreshForeground() {
+        if (!inForeground) { foreground(); return }
+        val want = wantLocation()
+        if (want == locationInForeground) return
+        startFg(want)
+        if (locationInForeground) gps?.let { g -> scope.launch(Dispatchers.Main) { g.stop(); g.start() } }
     }
 
     override fun onCreate() {
         super.onCreate()
         instance = this
-        settings = Settings.load(this)
+        // gui#64: the transport first; with the host service of the ROM the volume mode is always OFF (review H3)
+        if (HostLink.available(this)) host = HostLink(this, { onHostState(it) }, ::onHostEvent).also { it.bind() }
+        val loaded = Settings.load(this)
+        settings = loaded.forTransport(hostMode).forRom(HeadUnit.volumeState(this))
+        if (settings != loaded) Settings.save(this, settings) else Settings.publish(this, settings)
         if (Build.VERSION.SDK_INT >= 26) {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.createNotificationChannel(NotificationChannel(CHANNEL, getString(R.string.note_channel), NotificationManager.IMPORTANCE_LOW))
         }
+        gps = GpsSpeed(this)
         foreground()
-        volume = VolumeControl(this).also { it.apply(settings) }
+        // gui#64: with the host service of the ROM the volume and the external levels are the ROM's. A failed
+        // bind does not fall back to USB: HostLink binds again with backoff (review H4)
+        if (host == null) {
+            volume = VolumeControl(this).also { it.apply(settings) }
+            level = LevelControl(this)
+            // #60: the ROM's volume coupling switched on or off
+            runCatching { contentResolver.registerContentObserver(HeadUnit.volumeStateUri, false, romVolume) }
+        }
+        applySpeed(settings)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // #63: also when Android starts the service again by itself
+        if (!hostMode && gui == null && MainActivity.current == null && HeadUnit.leavesPort(this, settings)) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         connect()
         return START_STICKY
     }
@@ -391,7 +828,12 @@ class ForgeService : Service() {
 
     override fun onDestroy() {
         instance = null
+        if (host == null) runCatching { contentResolver.unregisterContentObserver(romVolume) }
         volume?.stop()
+        level?.stop()
+        gps?.stop()
+        if (direct) host?.releasePort(1)
+        host?.unbind()
         scope.cancel()
         link?.close()
         link = null
@@ -400,6 +842,21 @@ class ForgeService : Service() {
 
     companion object {
         const val FAST = 460800
+        private const val MASTER_PACE_MS = 40L
+        private const val MASTER_WAIT_MS = 800L
+        private const val MASTER_OPEN = 3
+
+        /** #57: the next value on the way from the master now to want: down and small steps at once, a jump
+         *  up in steps of 3 dB (75 dB/s), from -60 dB on: an app that sets the Android volume to its maximum
+         *  does not hit with the full level, and a turn back ends it. Pure, unit tested. */
+        fun masterStep(now: Int, want: Int): Int {
+            val from = maxOf(now, 255 - 2 * 60)
+            return if (want - from <= 12) want else from + 6
+        }
+        /** gui#64: release of the host's port for an update, renewed while it runs */
+        private const val RELEASE_S = 120
+        private const val RELEASE_RENEW_MS = 60_000L
+        private const val DIRECT_MAX_MS = 20 * 60_000L
         private const val CHANNEL = "forge"
         private const val NOTE_ID = 1
         /** the running service, for the receivers */
@@ -412,10 +869,14 @@ class ForgeService : Service() {
             return (ctx.getSystemService(Context.USB_SERVICE) as UsbManager).hasPermission(d)
         }
 
-        /** starts the service in the foreground; only with the USB permission (Android 14+ needs it for
+        /** without the GUI (plugged in, boot): not if a service of the ROM serves the Forge (#63) */
+        fun startInBackground(ctx: Context): Boolean =
+            if (!HostLink.available(ctx) && HeadUnit.leavesPort(ctx, Settings.load(ctx))) false else start(ctx)
+
+        /** starts the service in the foreground; only with the USB permission or the host service (gui#64) (Android 14+ needs it for
          * the type connectedDevice, and a foreground start must reach startForeground) */
         fun start(ctx: Context): Boolean {
-            if (!permitted(ctx)) return false
+            if (!permitted(ctx) && !HostLink.available(ctx)) return false
             val i = Intent(ctx, ForgeService::class.java)
             return runCatching { if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i) }.isSuccess
         }
