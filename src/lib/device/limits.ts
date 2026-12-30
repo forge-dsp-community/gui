@@ -63,3 +63,7 @@ export function limitsOf(s: DeviceState): Limits {
   if (s.limits.types?.length) l.types = s.limits.types;
   return l;
 }
+
+/** GALA: fixed limits of the firmware from 2.13.0 on, whatever the block says (forge-dsp-firmware#119) */
+export const GALA_BOOST_MAX = 12;   // dB, volume and bass
+export const GALA_RAMP_MAX = 3;     // dB/s

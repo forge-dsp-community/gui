@@ -116,6 +116,9 @@ export interface DeviceState {
   spdifOut: number | null;
   /** its rate in kHz in the DSP mode (system.spdif.rate, forge-dsp-firmware#83): 0 = reference clock; null = not supported */
   spdifRate: number | null;
+  /** input scan of the second CT7302 pauses while the active S/PDIF input has lock (system.spdif.hold,
+   * forge-dsp-firmware#95): 0/1; null = not supported */
+  spdifHold: number | null;
   /** GALA (forge-dsp-firmware#71): system.kmh = speed, volume and bass boost (0.1 dB), source
    * (255 = no GALA block on); null = not read (only while the device page watches it) */
   speed: { kmh: number; vol: number; bass: number; source: number } | null;
@@ -155,6 +158,7 @@ export function emptyState(): DeviceState {
     shutdownHold: null,
     spdifOut: null,
     spdifRate: null,
+    spdifHold: null,
     speed: null,
   };
 }
@@ -286,6 +290,7 @@ export function applyAnswer(s: DeviceState, a: Answer): boolean {
         case "spdif":
           if (p.length === 3 && p[2] === "out") { s.spdifOut = num(v); return true; }
           if (p.length === 3 && p[2] === "rate") { s.spdifRate = num(v); return true; }
+          if (p.length === 3 && p[2] === "hold") { s.spdifHold = num(v); return true; }
           return false;
         case "startup":
           if (p.length === 3 && p[2] === "time") { s.startup = nums(v); return true; }
@@ -400,6 +405,12 @@ export function applyAnswer(s: DeviceState, a: Answer): boolean {
 export const modcTypeVersion = (s: DeviceState, type: number) => s.modcVersions[type & 0x3f] ?? 0;
 
 export const isPort = (s: DeviceState) => s.identity.port !== null;
+
+/** the port firmware is this version or newer ("2.12.0-30-g…" counts as 2.12.0) */
+export function portAtLeast(s: DeviceState, major: number, minor: number): boolean {
+  const m = /^(\d+)\.(\d+)/.exec(s.identity.port ?? "");
+  return !!m && (Number(m[1]) > major || (Number(m[1]) === major && Number(m[2]) >= minor));
+}
 
 /** Inputs are numbered as the mixer columns G (= gain.in.N, then gain.spdif): each stereo input
  * takes two numbers, the odd one is its right, the even one its left channel (original GUI, page

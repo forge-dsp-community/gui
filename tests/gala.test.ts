@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyAnswer, emptyModc, emptyState, galaBoost, galaFullAt, galaParams, sumTargets, typeFields, type Field } from "../src/lib/device";
+import { applyAnswer, emptyModc, emptyState, galaBoost, galaFullAt, galaLimited, galaParams, sumTargets, typeFields, type Field } from "../src/lib/device";
 import { parseAnswer } from "../src/lib/protocol";
 
 // the block of the firmware's example (docs/port-changes.md, GALA): outputs 1-4, command,
@@ -24,6 +24,25 @@ describe("GALA (forge-dsp-firmware#71)", () => {
   });
   it("sums A/B: sets 4, bits 0/1", () => {
     expect(galaParams({ ...EXAMPLE, sets: [0, 0, 0, 0xfe] }).sums).toBe(2);
+  });
+});
+
+describe("fixed limits of the firmware from 2.13.0 on (gui#80, forge-dsp-firmware#119)", () => {
+  const HIGH = { ...EXAMPLE, flags: [0x0f, 0, 30, 60], events: [100, 100, 60, 100] };
+  it("12 dB and 3 dB/s, whatever the block says", () => {
+    const p = galaParams(HIGH);
+    expect([p.volMax, p.bassMax, p.ramp]).toEqual([12, 12, 3]);
+    expect(galaBoost(p, 200)).toEqual({ vol: 12, bass: 12 });
+    expect(galaFullAt(p)).toBe(42);
+  });
+  it("older firmware does what the block says", () => {
+    const p = galaParams(HIGH, false);
+    expect([p.volMax, p.bassMax, p.ramp]).toEqual([30, 30, 10]);
+    const s = emptyState();
+    for (const [port, yes] of [[null, false], ["2.9.1", false], ["2.12.0-30-gabc", false], ["2.13.0", true], ["3.0.0", true]] as const) {
+      s.identity.port = port;
+      expect(galaLimited(s), String(port)).toBe(yes);
+    }
   });
 });
 

@@ -12,7 +12,7 @@ import { openSim, simFlavours } from "./transport/sim";
 import { openWebSocket } from "./transport/websocket";
 import { t } from "./i18n/index.svelte";
 import { history, historyAttach, historyReset, historyTouch, redo, undo, type HistoryIo } from "./history.svelte";
-import { applyAnswer, emptyState, inputDefaultName, inputShortName, isPort, parseKeyInfo, masterOf, readDevice, STATUS_REGS, type DeviceState, type ReadProgress,
+import { applyAnswer, emptyState, inputDefaultName, inputShortName, isPort, parseKeyInfo, masterOf, browserCache, readDevice, readDeviceCached, STATUS_REGS, type DeviceState, type ReadProgress,
   type SdLink, modcWrites, type Modc } from "./device";
 import { DemoTransport, demoPreset, demoState } from "./device/demo";
 import { stateToEntries, toCfg, type Entry } from "./device/tuning";
@@ -170,7 +170,7 @@ export async function connect(kind: "usb" | "esp" | "demo" | "sim") {
         await usbFast();
       }
       app.status = "reading";
-      app.device = await readDevice(client!, (p) => (app.progress = p));
+      app.device = await readAll();
       await ensureIdentity();
       await readMaster();
       app.progress = null;
@@ -184,6 +184,14 @@ export async function connect(kind: "usb" | "esp" | "demo" | "sim") {
     app.error = explain(e);
     await disconnect();
   }
+}
+
+/** the whole device with the reading screen; stored settings that have not changed since the last visit come
+ * from this browser (gui#81). fresh: all of it from the device. The simulator is fast and forgetful: always read. */
+function readAll(fresh = false): Promise<DeviceState> {
+  const progress = (p: ReadProgress) => { app.progress = p; };
+  if (lastKind === "sim") return readDevice(client!, progress);
+  return readDeviceCached(client!, browserCache, `${__APP_VERSION__} ${__APP_COMMIT__}`, progress, fresh);
 }
 
 export async function disconnect() {
@@ -242,12 +250,13 @@ async function ensureIdentity() {
   }
 }
 
-export async function reload() {
+export async function reload() { await readAgain(true); }
+async function readAgain(fresh: boolean) {
   if (!client || app.demo) return;
   flushWrites();
   app.bootloader = null;   // a firmware runs again (after an update)
   app.status = "reading";
-  app.device = await readDevice(client, (p) => (app.progress = p));
+  app.device = await readAll(fresh);
   await ensureIdentity();
   await readMaster();
   app.progress = null;
@@ -491,7 +500,7 @@ export async function selectDevice(n: number) {
   if (app.page === "firmware" && n !== 1) app.page = isAndroid() ? "car" : "overview";
   if (app.demo) { app.device = demoState(n); historyReset(app.device); return; }
   try {
-    await reload();
+    await readAgain(false);
     loadInNames();
   } catch (e) {
     app.error = explain(e);
@@ -539,6 +548,7 @@ async function findBootloader(t: Transport, burstMs: number): Promise<Bootloader
   return (await bl.connect(burstMs)) ? bl : null;
 }
 async function bootloaderMode(bl: Bootloader) {
+  browserCache.clear();   // its EEPROM may be written back here, and with it an older number (gui#81)
   const v = await bl.bootloaderVersion();
   const st = emptyState();
   Object.assign(st.identity, lastIdentity);
