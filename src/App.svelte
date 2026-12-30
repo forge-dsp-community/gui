@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { app, connect, disconnect, history, muteAll, redoChange, saveTuningFile, selectDevice, toggleOut, undoChange, findSim, portChoice, sim, refreshPorts, reload, usbAvailable, type PageId } from "./lib/app.svelte";
+  import { holdPreset } from "./lib/device/hold";
+  import { app, connect, disconnect, endSilence, forgetSilence, history, muteAll, redoChange, saveTuningFile, selectDevice, toggleOut, undoChange, findSim, portChoice, sim, refreshPorts, reload, usbAvailable, type PageId } from "./lib/app.svelte";
   import PortPicker from "./components/PortPicker.svelte";
   import Shortcuts from "./components/Shortcuts.svelte";
   import { inField, pageKeys, shortcuts } from "./lib/keys.svelte";
@@ -185,6 +186,17 @@
   <main>
     {#if app.error}
       <div class="panel alert" role="alert"><span>{app.error}</span><button class="ghost" onclick={() => (app.error = "")}>{t("app.close")}</button></div>
+    {/if}
+    {#if app.silent}
+      {@const back = holdPreset(app.silent, app.device.preset.loaded)}
+      <div class="panel alert" role="alert" data-testid="silent">
+        <span>{app.silent.what === "compare" ? t("app.silentCompare") : t("app.silentRestore")}
+          {online ? (back !== null ? t("app.silentPreset", { b: (app.silent.other ?? 0) + 1 }) : "") : t("app.silentOffline")}</span>
+        {#if online}
+          <button class="primary" disabled={app.exclusive} onclick={endSilence}>{back !== null ? t("app.silentBack", { a: back + 1 }) : t("app.silentOn")}</button>
+          <button class="ghost" disabled={app.exclusive} onclick={forgetSilence}>{t("app.close")}</button>
+        {/if}
+      </div>
     {/if}
     {#if app.status === "reading" && app.progress}
       <div class="center">

@@ -17,6 +17,7 @@ import { applyAnswer, emptyState, inputDefaultName, inputShortName, isPort, pars
 import { DemoTransport, demoPreset, demoState } from "./device/demo";
 import { restoreOrder, stateToEntries, toCfg, type Entry } from "./device/tuning";
 import { saveFile } from "./saveFile";
+import { holdPreset, holdState, keepHold, keptHold, type Hold } from "./device/hold";
 
 /** in the bootloader (#17): the flash and EEPROM are read once on connecting (backup and identification) */
 export interface BootState {
@@ -57,6 +58,8 @@ export const app = $state({
   /** the devices of the RS485 chain (#15): 1 = the one at this port; and the one shown */
   chain: [] as { n: number; model: string }[],
   target: 1,
+  /** the Forge was left silent: a comparison or a tuning file did not get to its end (gui#57) */
+  silent: null as Hold | null,
 });
 
 /**
@@ -214,6 +217,7 @@ export async function connect(kind: "usb" | "esp" | "demo" | "sim") {
     }
     loadInNames();
     app.status = "online";
+    findSilent();
     historyReset(app.device);
     if (!isAndroid()) await findChain();   // the app (#29): one Forge at the head unit, no device switch
   } catch (e) {
@@ -264,7 +268,7 @@ async function close() {
 /** everything read again without the reading screen (the page stays, e.g. after a preset change) */
 /** a preset comparison loads another preset and back: the undo steps stay valid */
 let keepHistory = false;
-async function reloadQuiet() {
+export async function reloadQuiet() {
   const c = client;
   if (!c || app.demo) return;
   const release = holdPort();   // no status reads in between
@@ -315,6 +319,7 @@ async function readAgain(fresh: boolean) {
   await readMaster();
   app.progress = null;
   app.status = "online";
+  findSilent();
   historyReset(app.device);
 }
 
@@ -358,9 +363,10 @@ export async function comparePreset(n: number): Promise<{ a: Entry[]; b: Entry[]
   const a = stateToEntries(app.device), was = app.device.preset.loaded;
   if (app.demo) return { a, b: stateToEntries(demoPreset(n)), err: "", back: false };
   if (was === null || was === n) return { a, b: a, err: "", back: false };
+  if (app.silent) return { a, b: [], err: t("app.silentFirst"), back: false };   // it would end with sound
   keepHistory = true;
   const release = holdPort();
-  await holdMute(true);   // the other preset is read, not heard (gui#57)
+  await silence({ what: "compare", preset: was, other: n });   // the other preset is read, not heard (gui#57)
   try {
     let err = await loadPreset(n).catch((e) => explain(e));
     if (err) return { a, b: [], err, back: false };
@@ -370,17 +376,53 @@ export async function comparePreset(n: number): Promise<{ a: Entry[]; b: Entry[]
     return { a, b, err, back: !!err };
   } finally {
     keepHistory = false;
-    await holdMute(false);
+    await soundOn();
     release();
   }
 }
 
 /**
  * All outputs silent during a series of changes, on top of the mutes of the preset and across preset
- * changes: system.cfg.change=on, as the original GUI does. off: sound again after about a second. The
- * firmware ends it by itself after some time, e.g. when the connection is lost.
+ * changes: system.cfg.change=on, as the original GUI does. The Forge stays silent when the connection is lost
+ * meanwhile (a restart ends it, the firmware by itself only after about half an hour), so it is remembered.
  */
-const holdMute = (on: boolean) => writeRaw("system.cfg.change", on ? "on" : "off");
+async function silence(h: Omit<Hold, "key" | "at">) {
+  keepHold({ ...h, key: app.device.identity.keyInfo ?? "", at: Date.now() });
+  await writeRaw("system.cfg.change", "on");
+}
+/** the end of silence(): sound again after about a second. Not reached: app.silent says so on every page */
+async function soundOn(): Promise<string> {
+  const err = (await writeRaw("system.cfg.change", "off")) && (await writeRaw("system.cfg.change", "off"));
+  app.silent = err ? keptHold() : null;
+  if (!err) keepHold(null);
+  return err;
+}
+/** after reading a device: did this browser leave it silent? */
+function findSilent() {
+  const h = app.demo ? null : keptHold(), s = h && holdState(h, app.device);
+  app.silent = s === "here" ? h : null;
+  if (s === "over") keepHold(null);
+}
+/** the button of the message: back to the preset of before, then sound */
+export async function endSilence(): Promise<void> {
+  const h = app.silent;
+  if (!h || app.status !== "online" || app.exclusive) return;
+  const release = holdPort();
+  try {
+    const n = holdPreset(h, app.device.preset.loaded);
+    if (n !== null) {
+      await writeRaw("system.cfg.change", "on");   // it may have run out meanwhile
+      const err = await loadPreset(n).catch((e) => explain(e));
+      if (err) { app.error = t("presets.loadRefusedErr", { err }); return; }
+    }
+    const err = await soundOn();
+    if (err) app.error = err;
+  } finally {
+    release();
+  }
+}
+/** the message is closed without doing anything */
+export function forgetSilence() { keepHold(null); app.silent = null; }
 
 /**
  * Writes the entries of a tuning file (gui#57): silent meanwhile, filters before levels and mutes last
@@ -393,7 +435,7 @@ export async function restoreTuning(todo: Entry[], step: (done: number) => void)
   flushWrites();
   const release = holdPort();
   try {
-    await holdMute(true);
+    await silence({ what: "restore" });
     const [mutes, values] = [todo.filter(([r]) => r.startsWith("mute.")), restoreOrder(todo.filter(([r]) => !r.startsWith("mute.")))];
     let failed: Entry[] = [], done = 0;
     for (const e of values) { if (await writeRaw(...e)) failed.push(e); step(++done); }
@@ -406,9 +448,9 @@ export async function restoreTuning(todo: Entry[], step: (done: number) => void)
     else for (const e of mutes) { if ((await writeRaw(...e)) && (await writeRaw(...e))) bad++; step(++done); }
     return { bad, muted };
   } finally {
-    await holdMute(false);
+    await soundOn();
     release();
-    await reload();
+    await reloadQuiet().catch((e) => { app.error = explain(e); });   // the page stays, and with it the result
   }
 }
 

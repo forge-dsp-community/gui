@@ -1,7 +1,7 @@
 <script lang="ts">
   import { t } from "../lib/i18n/index.svelte";
   import { saveFile } from "../lib/saveFile";
-  import { app, comparePreset, inName, loadPreset, outName, restoreTuning, saveTuningFile, reload, writeOnce } from "../lib/app.svelte";
+  import { app, comparePreset, inName, loadPreset, outName, restoreTuning, saveTuningFile, reloadQuiet, writeOnce } from "../lib/app.svelte";
   import { compareRows, entriesToWrite, inPreset, parseCfg, restorable, stateToEntries, type CompareRow, type Entry } from "../lib/device";
   import CompareTable from "../components/CompareTable.svelte";
 
@@ -38,7 +38,7 @@
     if (!confirm(t("presets.erasePresetNAll", { n: n + 1 }))) return;
     const err = await writeOnce("preset.erase", n);
     await sleep(1500);
-    if (!err && n === loaded) await reload();
+    if (!err && n === loaded) await reloadQuiet();
     return err ? t("presets.eraseRefusedErr", { err }) : t("presets.presetNErased", { n: n + 1 });
   });
   const startWith = (n: number) => run(t("presets.saving"), async () => {

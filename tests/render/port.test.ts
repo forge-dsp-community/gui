@@ -16,11 +16,12 @@ const line = vi.hoisted(() => ({
   open: null as null | (() => Promise<unknown>),
 }));
 vi.mock("../../src/lib/transport/sim", async (orig) => ({ ...(await orig<object>()), openSim: () => line.open!() }));
-const { app, comparePreset, connect, disconnect, holdPort, restoreTuning, write } = await import("../../src/lib/app.svelte");
+const { app, comparePreset, connect, disconnect, endSilence, holdPort, restoreTuning, write } = await import("../../src/lib/app.svelte");
 
-async function openForge(): Promise<Transport> {
+async function openForge(): Promise<Transport> { return wire(await boot()); }
+const boot = async () => simTransport(await real.default({ print: () => undefined, printErr: () => undefined }), "V40-96ELN", { load: () => null, save: () => undefined }, 20);
+async function wire(t: Transport): Promise<Transport> {
   line.opened++;
-  const t = simTransport(await real.default({ print: () => undefined, printErr: () => undefined }), "V40-96ELN", { load: () => null, save: () => undefined }, 20);
   const listeners: ((l: string) => void)[] = [];
   t.onLine((l) => { const a = line.rx(l); if (a !== null) listeners.forEach((f) => f(a)); });
   return { name: "Forge", onLine: (f) => listeners.push(f), onClose: (f) => { line.lose = f; },
@@ -153,5 +154,79 @@ describe.skipIf(!real)("connecting (gui#57)", () => {
     await connect("sim");
     expect(app.status).toBe("online");
     expect(app.error).toContain("mixer.*");
+  }, 30_000);
+});
+
+// the same Forge over several connections: it does not restart in between
+describe.skipIf(!real)("left silent (gui#57)", () => {
+  let forge: Transport;
+  beforeEach(async () => {
+    localStorage.clear();
+    forge = await boot();
+    const kept = { ...forge, name: forge.name, onLine: forge.onLine.bind(forge), write: forge.write.bind(forge), close: async () => undefined } as Transport;
+    Object.assign(line, { tx: [], answer: () => null, rx: (l: string) => l, opened: 0, closed: 0, open: () => wire(kept) });
+    app.error = "";
+    await connect("sim");
+    expect([app.status, app.silent]).toEqual(["online", null]);
+  }, 30_000);
+  afterEach(async () => { line.answer = () => null; await disconnect(); await forge.close(); app.error = ""; app.silent = null; localStorage.clear(); });
+
+  /** the link drops once preset 2 is loaded and being read */
+  async function lostWhileComparing() {
+    let on2 = false;
+    line.rx = (l) => { if (l.includes("preset.loaded=1")) on2 = true; if (on2 && l.includes("mixer.")) { on2 = false; setTimeout(() => line.lose("unplugged")); } return l; };
+    await comparePreset(1);
+    line.rx = (l) => l;
+    await vi.waitFor(() => expect(app.status).toBe("offline"));
+  }
+
+  it("compare: said at once and after connecting, one click goes back and brings the sound", async () => {
+    await lostWhileComparing();
+    expect(app.silent).toMatchObject({ what: "compare", preset: 0, other: 1 });
+    await connect("sim");
+    expect(app.device.preset.loaded).toBe(1);
+    expect(app.silent).toMatchObject({ what: "compare", preset: 0, other: 1 });
+    expect((await comparePreset(0)).err).not.toBe("");       // would end with the sound of the wrong preset
+    const from = line.tx.length;
+    await endSilence();
+    expect(sets(from).map((l) => l.slice(6))).toEqual(["system.cfg.change=on", "preset.loaded=0", "system.cfg.change=off"]);
+    expect([app.device.preset.loaded, app.silent, app.error]).toEqual([0, null, ""]);
+    await disconnect();
+    await connect("sim");
+    expect(app.silent).toBeNull();
+  }, 60_000);
+
+  it("the way back fails: stays silent and keeps saying so", async () => {
+    await lostWhileComparing();
+    await connect("sim");
+    line.answer = (l) => (l.includes("preset.loaded=0") ? " !.1 preset.loaded command out of range" : null);
+    const from = line.tx.length;
+    await endSilence();
+    expect(sets(from).some((l) => l.endsWith("change=off"))).toBe(false);
+    expect(app.silent).not.toBeNull();
+    expect(app.error).not.toBe("");
+  }, 60_000);
+
+  it("a tuning file: the link drops, only the sound is offered", async () => {
+    let dead = false;                                        // nothing gets through any more
+    line.answer = (l) => { if (l.includes("gain.out.2=")) { dead = true; setTimeout(() => line.lose("unplugged")); } return dead ? "" : null; };
+    await restoreTuning([["gain.out.1", "200"], ["gain.out.2", "200"], ["gain.out.3", "200"]], () => undefined);
+    line.answer = () => null;
+    await vi.waitFor(() => expect(app.status).toBe("offline"));
+    await connect("sim");
+    expect(app.silent?.what).toBe("restore");
+    const from = line.tx.length;
+    await endSilence();
+    expect(sets(from)).toEqual(["set.1 system.cfg.change=off"]);
+    expect(app.silent).toBeNull();
+  }, 60_000);
+
+  it("a tuning file: the page stays, its result is shown", async () => {
+    const seen = new Set<string>();
+    const watch = setInterval(() => seen.add(app.status), 1);
+    await restoreTuning([["gain.out.1", "201"]], () => undefined);
+    clearInterval(watch);
+    expect([...seen]).toEqual(["online"]);
+    expect(app.device.gain.out[0]).toBe(201);
   }, 30_000);
 });
