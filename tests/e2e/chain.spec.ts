@@ -3,8 +3,10 @@ import { expect, test } from "@playwright/test";
 
 test("finds the second device and shows it", async ({ page }) => {
   await page.goto("./?demo");
+  await expect(page.locator("header.top strong")).toHaveText("Forge DSP 96ELN + CORED8", { timeout: 15_000 });
   const sel = page.getByLabel("Gerät in der Kette");
-  await expect(sel).toBeVisible({ timeout: 15_000 });
+  await expect(sel).toHaveCount(0);           // the overview shows both, no choice there
+  await page.locator("nav").getByRole("button", { name: "Steuerblöcke", exact: true }).click();
   await expect(sel.locator("option")).toHaveText(["Gerät 1: 96ELN", "Gerät 2: CORED8"]);
   await sel.selectOption("2");
   await expect(page.locator("header.top strong")).toHaveText("Forge DSP CORED8");
@@ -30,4 +32,30 @@ test("overview, master and presets for both devices (#30)", async ({ page }) => 
   await expect(page.getByTestId("presets-differ")).toHaveCount(0);
   await page.getByLabel("Gerät in der Kette").selectOption("2");
   await expect(page.locator("footer")).toContainText("Preset 3");
+});
+
+test("mixer, filters and delay with the channels of both (#30)", async ({ page }) => {
+  await page.goto("./?demo");
+  const go = (name: string) => page.locator("nav").getByRole("button", { name, exact: true }).click();
+  await go("Mixer");
+  await expect(page.getByTestId("mixer-1").locator(".bank .ostrip")).toHaveCount(8);
+  await expect(page.getByTestId("mixer-2").locator(".bank .ostrip").first()).toContainText("2·1");
+  // keys: 1 mutes on the first, Shift+1 on the second
+  const mute = (n: number) => page.getByTestId(`mixer-${n}`).locator(".bank .mute").first();
+  const was = await mute(1).getAttribute("aria-pressed");
+  await page.keyboard.press("Shift+Digit1");
+  await expect(mute(2)).toHaveAttribute("aria-pressed", "true");
+  await expect(mute(1)).toHaveAttribute("aria-pressed", was!);
+  await go("Laufzeit");
+  await expect(page.getByTestId("delay-2")).toContainText("Front L");
+  // the distances align the outputs of both to the farthest speaker of all
+  const strip = (n: number, i: number) => page.getByTestId(`delay-${n}`).locator(".strip:has(.dist)").nth(i);
+  await strip(1, 0).locator(".dist input").fill("100");
+  await strip(2, 1).locator(".dist input").fill("200");
+  await page.getByRole("button", { name: "Abstände übernehmen" }).click();
+  await expect(strip(1, 0).locator(".val input")).toHaveValue(/^2[.]9/);      // 1 m
+  await expect(strip(2, 1).locator(".val input")).toHaveValue("0.00");
+  await go("Filter & EQ");
+  await page.getByRole("tab", { name: /2·1/ }).click();
+  await expect(page.locator(".plothead h3")).toHaveText("2·1 Front L");
 });

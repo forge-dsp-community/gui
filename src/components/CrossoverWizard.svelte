@@ -10,9 +10,9 @@
     type Role, type Slope } from "../lib/dsp/crossover";
   import ResponsePlot from "./ResponsePlot.svelte";
 
-  let { onclose, ondone }: { onclose: () => void; ondone: (note: string) => void } = $props();
+  let { dev, onclose, ondone }: { dev: number; onclose: () => void; ondone: (note: string) => void } = $props();
 
-  const d = $derived(app.device);
+  const d = $derived(app.devices[dev]);
   const lim = $derived(limitsOf(d));
   const rate = $derived(d.identity.sampleRate || 96000);
   const pairs = $derived(Math.max(1, Math.floor((d.gain.out.length || 8) / 2)));
@@ -45,13 +45,13 @@
     for (const w of writes) {
       for (const [n, bq] of w.writes) {
         d.biquads[w.o.out][n] = bq as Biquad;
-        write(`biquad.${w.o.out}.${n}.calc`, [bq.type, bq.f, bq.gain, bq.q, bq.b, bq.flags]);
+        write(`biquad.${w.o.out}.${n}.calc`, [bq.type, bq.f, bq.gain, bq.q, bq.b, bq.flags], dev);
       }
       if (setPolarity && d.phase.length >= w.o.out && d.phase[w.o.out - 1] !== Number(w.o.invert)) {
         d.phase[w.o.out - 1] = Number(w.o.invert);
-        write(`phase.out.${w.o.out}`, Number(w.o.invert));
+        write(`phase.out.${w.o.out}`, Number(w.o.invert), dev);
       }
-      if (setNames) setOutName(w.o.out, w.o.name);
+      if (setNames) setOutName(w.o.out, w.o.name, dev);
     }
     ondone(t("xover.done", { n: plan.length }));
   }

@@ -14,6 +14,9 @@ const { allDevices, app, chainMaster, connect, disconnect, loadPreset, muteAll, 
 const { default: Overview } = await import("../../src/pages/Overview.svelte");
 const { default: Presets } = await import("../../src/pages/Presets.svelte");
 
+const { default: Mixer } = await import("../../src/pages/Mixer.svelte");
+const { default: Filters } = await import("../../src/pages/Filters.svelte");
+
 const boot = async () => simTransport(await real.default({ print: () => undefined, printErr: () => undefined }), "V40-96ELN", { load: () => null, save: () => undefined }, 20);
 async function openChain(): Promise<Transport> {
   const t = chainTransport(await boot(), await boot());
@@ -135,6 +138,56 @@ describe.skipIf(!real)("two Forges in the chain (gui#30)", () => {
     flushSync();
     expect(at.querySelector("[data-testid=presets-differ]")).toBeNull();
     for (const p of pages) void unmount(p);
+  }, 20_000);
+
+  /** the page in the document, its elements by accessible name; done() takes it out again */
+  function open(Page: typeof Mixer) {
+    const at = document.createElement("div");
+    document.body.appendChild(at);
+    const c = mount(Page, { target: at });
+    flushSync();
+    return { at, one: <T extends HTMLElement>(sel: string) => at.querySelector<T>(sel)!, done: () => { void unmount(c); at.remove(); } };
+  }
+
+  it("mixer: a block per Forge, each writes to its own", async () => {
+    const p = open(Mixer), from = line.tx.length;
+    const mute = (n: number) => p.one(`[data-testid=mixer-${n}] .bank .mute`).click();
+    mute(2);
+    await idle();
+    expect(sets(from)).toEqual(["set.2 mute.out.1=1"]);
+    expect([app.devices[1].mute[0], app.devices[2].mute[0]]).toEqual([0, 1]);
+    expect(p.one("[data-testid=mixer-2] .bank .chn").textContent).toBe("2·1");
+    p.done();
+  }, 20_000);
+
+  it("filters: a channel of the second, laid over and copied to the first", async () => {
+    const p = open(Filters);
+    const tab = (text: string) => [...p.at.querySelectorAll<HTMLElement>("[role=tab]")].find((b) => b.textContent!.includes(text))!;
+    tab("2·3").click();
+    flushSync();
+    let from = line.tx.length;
+    p.at.querySelectorAll<HTMLElement>(".add")[1].click();      // an EQ band
+    await idle();
+    expect(sets(from)).toEqual([expect.stringMatching(/^set\.2 biquad\.3\.\d+\.calc=\[1,1000,/)]);
+    const slot = sets(from)[0].split(".")[3];
+    expect(app.devices[1].biquads[3][Number(slot)].type).toBe(0);
+    // the first Forge's channel of the same number is offered for the overlay and as a target
+    const over = [...p.at.querySelectorAll<HTMLElement>(".overlay .chip")].find((b) => b.textContent!.includes("1·3"))!;
+    over.click();
+    flushSync();
+    expect(over.getAttribute("aria-pressed")).toBe("true");
+    expect(p.one(".sumtoggle")).not.toBeNull();
+    vi.stubGlobal("confirm", () => true);
+    p.at.querySelectorAll<HTMLElement>(".copybtn")[0].click();
+    flushSync();
+    [...p.at.querySelectorAll<HTMLElement>(".copy .chip")].find((b) => b.textContent!.includes("1·3"))!.querySelector("input")!.click();
+    flushSync();
+    from = line.tx.length;
+    p.one(".copy .primary").click();
+    await idle();
+    expect(sets(from)).toEqual([expect.stringMatching(new RegExp(`^set\\.1 biquad\\.3\\.${slot}\\.calc=\\[1,1000,`))]);
+    vi.unstubAllGlobals();
+    p.done();
   }, 20_000);
 
   it("the second is switched off: it leaves the pages, the first goes on", async () => {

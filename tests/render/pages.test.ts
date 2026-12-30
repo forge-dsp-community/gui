@@ -49,6 +49,7 @@ describe("pages build in the demo", () => {
 describe("S/PDIF from the DSP, view digital only", () => {
   beforeAll(async () => {
     await connect("demo");
+    app.chain = [];      // one Forge; the demo is a chain of two
   });
   const render = (Page: Component) => {
     const el = document.createElement("div");

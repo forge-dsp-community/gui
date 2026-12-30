@@ -965,9 +965,9 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  * second time right after (forge-dsp-firmware#57). Waits until it has answered for 15 s in a row,
  * then reads everything again. step() reports progress. Returns the error text or "".
  */
-export async function setPoolLengths(core: number, lengths: number[], step: (text: string) => void): Promise<string> {
+export async function setPoolLengths(core: number, lengths: number[], step: (text: string) => void, dev = app.target): Promise<string> {
   if (app.demo) {
-    const d = app.device;
+    const d = app.devices[dev];
     const chans = (d.pools ?? []).filter((c) => c.core === core);
     chans.forEach((c, i) => {
       const bq = (d.biquads[c.ch] ??= {});
@@ -982,7 +982,7 @@ export async function setPoolLengths(core: number, lengths: number[], step: (tex
   const release = holdPort({ restarts: true });
   try {
     step(t("app.deviceReallocatesBiquads"));
-    const err = await writeOnce(`system.biquads.${core}`, lengths);
+    const err = await writeOnce(`system.biquads.${core}`, lengths, undefined, dev);
     if (err) return err;
     step(t("app.deviceRestartsLoadsNew"));
     await sleep(4000);
@@ -991,14 +991,15 @@ export async function setPoolLengths(core: number, lengths: number[], step: (tex
       if (Date.now() - t0 > 150000) return t("app.deviceDoesNotCome");
       let ok = false;
       try {
-        ok = (await client.get("system.firmware")).some((a) => a.kind === "get");
+        ok = (await client.at(dev as Dev).get("system.firmware")).some((a) => a.kind === "get");
       } catch { /* still restarting */ }
       if (ok) quiet += 2500;
       else if (quiet) { quiet = 0; step(t("app.deviceStartsSecondTime")); }
       await sleep(2500);
     }
     step("Lese den neuen Stand …");
-    await reload();
+    if (dev === app.target) await reload();
+    else await reloadQuiet(dev);
     return "";
   } finally {
     release();
@@ -1047,12 +1048,12 @@ export function setDigitalOnly(on: boolean) {
   try { localStorage.setItem("digitalOnly", on ? "1" : "0"); } catch { /* see above */ }
 }
 /** the view "digital only" is in effect: it is switched on and S/PDIF comes from the DSP */
-export const digitalView = () => view.digitalOnly && spdifFromDsp();
+export const digitalView = (d = app.device) => view.digitalOnly && spdifFromDsp(d);
 /** an output the mixer leaves out in the view "digital only": all but the two that feed S/PDIF */
-export const outHidden = (ch: number) => digitalView() && ch < 30 && !SPDIF_OUTS.includes(ch);
+export const outHidden = (ch: number, d = app.device) => digitalView(d) && ch < 30 && !SPDIF_OUTS.includes(ch);
 /** an output chain (filters, delay) left out in the view "digital only": S/PDIF leaves before them,
  * so none of the outputs counts there; Filters & EQ shows the sums (35/36) instead */
-export const chainHidden = (ch: number) => digitalView() && ch < 30;
+export const chainHidden = (ch: number, d = app.device) => digitalView(d) && ch < 30;
 
 // --- files on the microSD (forge-dsp-firmware#59) --------------------------------------------------
 let sdBusy = false;

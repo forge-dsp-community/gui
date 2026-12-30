@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { holdPreset } from "./lib/device/hold";
-  import { app, connect, disconnect, endSilence, forgetSilence, history, muteAll, redoChange, saveTuningFile, selectDevice, toggleOut, undoChange, findSim, portChoice, sim, refreshPorts, reloadAll, silentDevice, usbAvailable, type PageId } from "./lib/app.svelte";
+  import { allDevices, app, connect, disconnect, endSilence, forgetSilence, history, muteAll, redoChange, saveTuningFile, selectDevice, toggleOut, undoChange, findSim, portChoice, sim, refreshPorts, reloadAll, silentDevice, usbAvailable, type PageId } from "./lib/app.svelte";
   import PortPicker from "./components/PortPicker.svelte";
   import Shortcuts from "./components/Shortcuts.svelte";
   import { inField, pageKeys, shortcuts } from "./lib/keys.svelte";
@@ -119,7 +119,9 @@
     if (k === "p") { shortcuts.phaseKey = true; return; }
     if (/^[1-8]$/.test(e.key) || (e.code && /^Digit[1-8]$/.test(e.code))) {
       const n = Number(e.code?.startsWith("Digit") ? e.code.slice(5) : e.key);
-      toggleOut(shortcuts.phaseKey ? "phase" : "mute", n);
+      // chain (#30): with Shift the outputs of the second Forge
+      const devs = allDevices(), dev = e.shiftKey && devs.length > 1 ? devs[1] : devs[0];
+      toggleOut(shortcuts.phaseKey ? "phase" : "mute", n, dev);
       e.preventDefault();
     } else if (k === "m") { muteAll(); e.preventDefault(); }
   }
@@ -129,8 +131,13 @@
     app.navOpen = false;
   }
   const online = $derived(app.status === "online");
+  // These pages show one Forge at a time and need the choice in the header; all others show the whole chain (#30).
+  const ONE_DEVICE: PageId[] = ["modc", "biquads", "presets", "device", "diagnose", "sdcard", "firmware", "console"];
+  const oneDevice = $derived(ONE_DEVICE.includes(app.page) || isAndroid());
+  const shownDevices = $derived(oneDevice ? [app.target] : allDevices());
+  const models = $derived(shownDevices.map((n) => app.devices[n]?.identity.model).filter(Boolean).join(" + "));
   const title = $derived(app.bootloader ? (app.device.identity.model ? t("app.forgeBootloaderModel", { model: app.device.identity.model }) : t("app.forgeBootloader"))
-    : app.bootWait ? t("app.waitingBootloader") : app.device.identity.model ? `Forge DSP ${app.device.identity.model}` : t("app.noDevice"));
+    : app.bootWait ? t("app.waitingBootloader") : models ? `Forge DSP ${models}` : t("app.noDevice"));
 </script>
 
 <svelte:window onkeydown={keys} onkeyup={keyUp} onblur={() => (shortcuts.phaseKey = false)} />
@@ -161,7 +168,7 @@
         <span class="muted sub">{online ? `${app.transportName}${app.demo ? ` ${t("app.noDevice2")}` : ""}${app.bootloader ? `, Bootloader ${app.bootloader.version}` : ""}`
           : app.status === "offline" ? t("common.notConnected") : t("app.connecting")}</span></div>
     </div>
-    {#if app.chain.length > 1 && !isAndroid()}
+    {#if app.chain.length > 1 && oneDevice && !isAndroid()}
       <select class="chainsel" aria-label={t("app.chainDevice")} value={app.target} disabled={app.status !== "online" || app.exclusive}
         onchange={(e) => selectDevice(Number(e.currentTarget.value))}>
         {#each app.chain as c}<option value={c.n}>{t("app.chainEntry", { n: c.n, model: c.model || "?" })}</option>{/each}
@@ -265,9 +272,14 @@
   <footer class="glass status num">
     <span>{online ? (app.writing ? t("app.writing") : t("app.ready")) : "offline"}</span>
     {#if online}
-      <span>{app.device.identity.port ? `Port ${app.device.identity.port}` : `Firmware ${app.device.identity.firmware}`}</span>
-      {#if app.device.preset.loaded !== null}<span>Preset {app.device.preset.loaded + 1}</span>{/if}
-      {#if app.device.temperature !== null}<span>{app.device.temperature.toFixed(1)} °C</span>{/if}
+      {#each shownDevices as n (n)}
+        {@const d = app.devices[n]}
+        {#if d}
+          <span>{shownDevices.length > 1 ? `${t("app.chainName", { n })}: ` : ""}{d.identity.port ? `Port ${d.identity.port}` : `Firmware ${d.identity.firmware}`}</span>
+          {#if d.preset.loaded !== null}<span>Preset {d.preset.loaded + 1}</span>{/if}
+          {#if d.temperature !== null}<span>{d.temperature.toFixed(1)} °C</span>{/if}
+        {/if}
+      {/each}
     {/if}
     <button class="link right" onclick={() => (shortcuts.open = true)}>{t("keys.title")}</button>
     <span>GUI {version} ({commit})</span>
