@@ -281,10 +281,11 @@ def open_gui(timeout=60, front=True):
             c = Cdp()
             if c.js("typeof window.__forgeRig") == "object":
                 return c
-        except Exception:
-            pass
+            why = "no __forgeRig yet"
+        except Exception as e:
+            why = repr(e)
         time.sleep(2)
-    raise RuntimeError("GUI not ready (window.__forgeRig)")
+    raise RuntimeError(f"GUI not ready (window.__forgeRig): {why}")
 
 
 def app_settings(cdp):

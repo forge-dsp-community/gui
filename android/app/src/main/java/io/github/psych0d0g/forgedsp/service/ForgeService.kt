@@ -112,7 +112,7 @@ class ForgeService : Service() {
     private fun onBytes(b: ByteArray) {
         lastLine = System.currentTimeMillis()
         // bootloader (raw mode): every byte to the GUI as it comes
-        if (quiet) { gui?.invoke(b); return }
+        if (quiet) { rawAnswered = true; gui?.invoke(b); if (!booting && firmwareTalks(b)) endQuiet(); return }
         val toGui = java.io.ByteArrayOutputStream()
         synchronized(lineBuf) {
             for (x in b) {
@@ -131,9 +131,55 @@ class ForgeService : Service() {
         if (toGui.size() > 0) gui?.invoke(toGui.toByteArray())
     }
 
+    /** set…system.boot went out: quiet until the update is through */
+    @Volatile private var booting = false
+    private val probed = StringBuilder()
+    /**
+     * #95: the GUI looks for a waiting bootloader each time it connects, and the service kept quiet for at least
+     * 3 s after it: volume keys and level steps were dropped, the levels were not read. A line of the firmware
+     * ends it at once. The bootloader never sends one (its frames are binary).
+     */
+    private fun firmwareTalks(b: ByteArray): Boolean = synchronized(probed) {
+        probed.append(String(b, Charsets.ISO_8859_1))
+        val hit = FIRMWARE_LINE.containsMatchIn(probed)
+        if (hit) probed.setLength(0) else if (probed.length > 512) probed.delete(0, probed.length - 256)
+        hit
+    }
+
+    private fun endQuiet() {
+        quiet = false
+        synchronized(lineBuf) { lineBuf.setLength(0) }
+        android.util.Log.i("ForgeSvc", "quiet false (the firmware answers)")
+        if (status == Status.NO_ANSWER) heardAgain()
+        resync()
+    }
+
+    /**
+     * #94, #96: the Forge restarted (its USB bridge stays) and was not up yet when the service looked for it. The
+     * GUI finds it again by its own polls, the service stayed at NO_ANSWER: the page worked, the volume did not.
+     */
+    private fun heardAgain() {
+        scope.launch {
+            connectLock.withLock {
+                if (status != Status.NO_ANSWER || link == null || quiet) return@withLock
+                android.util.Log.i("ForgeSvc", "the Forge answers again")
+                setStatus(Status.CONNECTING)
+                handshake()
+            }
+        }
+    }
+
+    /** what the service could not read while it kept quiet */
+    private fun resync() {
+        if (status != Status.ONLINE) return
+        if (master == null || masterValue == null) scope.launch { readMaster(); volume?.onConnected() }
+        if (level?.synced == false) level?.onConnected()
+    }
+
     /** handles one line; true if a request of the service or of another app took it */
     private fun onLine(l: Line): Boolean {
         var taken = false
+        if (status == Status.NO_ANSWER && (l.kind == '<' || l.kind == '*')) heardAgain()
         val set = setWrites.answered(l)
         for (w in waiters) if (if (set != null) w === set.waiter else w.takes(l)) {
             synchronized(w.lines) { w.lines.add(l) }
@@ -356,9 +402,19 @@ class ForgeService : Service() {
             var misses = 0
             while (isActive) {
                 delay(10_000)
-                // the GUI polls by itself; the fast rate falls back after 30 s without a line
-                if (gui != null || quiet || System.currentTimeMillis() - lastLine < 8000) { misses = 0; continue }
-                if (ping()) misses = 0 else if (++misses >= 2) { setStatus(Status.CONNECTING); connectLock.withLock { handshake() }; misses = 0 }
+                if (quietForNothing()) {
+                    android.util.Log.i("ForgeSvc", "quiet false (no bootloader answered)")
+                    quiet = false
+                    setStatus(Status.CONNECTING); connectLock.withLock { handshake() }
+                    misses = 0; continue
+                }
+                if (quiet) { misses = 0; continue }
+                // the GUI polls by itself, but not in the background (#96: after a restart of the Forge nobody looked
+                // for it then); the fast rate falls back after 30 s without a line
+                val idle = System.currentTimeMillis() - lastLine
+                if (status == Status.ONLINE && idle < (if (gui != null) 15_000 else 8000)) { misses = 0; continue }
+                if (status == Status.ONLINE && ping()) misses = 0
+                else if (status == Status.NO_ANSWER || ++misses >= 2) { setStatus(Status.CONNECTING); connectLock.withLock { handshake() }; misses = 0 }
             }
         }
     }
@@ -367,6 +423,9 @@ class ForgeService : Service() {
         android.util.Log.i("ForgeSvc", "gone")
         link?.close()
         link = null
+        // #96: unplugged while the GUI looked for a bootloader and nothing had answered yet: the silence belonged to
+        // this connection. The next one never got past CONNECTING with it. In an update it stays (#41).
+        if (!booting && !rawAnswered) quiet = false
         setWrites.clear()
         uptimeS = -1
         setStatus(Status.SEARCHING)
@@ -547,16 +606,25 @@ class ForgeService : Service() {
         val text = String(data, Charsets.ISO_8859_1)
         val wasQuiet = quiet
         val boot = Regex("""^\s*set\S*\s+system\.boot""").containsMatchIn(text)
+        if (boot) booting = true
         quiet = boot || (quiet && System.currentTimeMillis() - lastRaw < 3000)
+        if (!quiet) booting = false
         if (quiet != wasQuiet) android.util.Log.i("ForgeSvc", "quiet $quiet (line)")
         send(data, own = false)
+        if (wasQuiet && !quiet) resync()
     }
     @Volatile private var lastRaw = 0L
+    /** something came back since the GUI looked for a bootloader */
+    @Volatile private var rawAnswered = false
+    /** quiet for a bootloader that is not there: nothing answered the search of the GUI and it gave up (#62: the
+     *  Forge restarted while the app connected, both sides at different rates). Nobody ended this silence. */
+    private fun quietForNothing() = quiet && !booting && !rawAnswered && System.currentTimeMillis() - lastRaw > QUIET_MAX_MS
     /** raw bytes of the GUI (bootloader): the service keeps quiet */
     fun guiWriteRaw(data: ByteArray) {
         // gui#64: the bootloader probe of the GUI on connecting; only a Forge the host cannot talk to may sit
         // in its bootloader (an update that failed): then the port is released and the GUI talks to it directly
         if (viaHost) { if (status == Status.NO_ANSWER) startDirect(null); return }
+        if (!quiet) { booting = false; rawAnswered = false; synchronized(probed) { probed.setLength(0) } }
         if (!quiet) android.util.Log.i("ForgeSvc", "quiet true (raw ${data.size} bytes)")
         quiet = true
         lastRaw = System.currentTimeMillis()
@@ -842,6 +910,9 @@ class ForgeService : Service() {
 
     companion object {
         const val FAST = 460800
+        /** a whole answer of the firmware, e.g. `<.1 system.ping="pong"` */
+        private val FIRMWARE_LINE = Regex("""[<*]\.\d+ [a-z]+\.[a-z0-9.]+(=[ -~]*| ok)\r?\n""")
+        private const val QUIET_MAX_MS = 10_000L
         private const val MASTER_PACE_MS = 40L
         private const val MASTER_WAIT_MS = 800L
         private const val MASTER_OPEN = 3

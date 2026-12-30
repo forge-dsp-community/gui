@@ -31,7 +31,7 @@
 
   async function run(f: () => Promise<string>, ok: string) {
     busy = true; msg = "";
-    try { const e = await f(); msg = e ? t("camilla.failed", { e }) : ok; } finally { busy = false; }
+    try { const e = await f(); msg = e ? t("camilla.failed", { e }) : ok; } catch (e) { msg = t("camilla.failed", { e: (e as Error).message }); } finally { busy = false; }
   }
   const setBypass = (on: boolean) => run(async () => (cfg ? apply(processingOf(withBypass(cfg, on)), keep) : "not connected"), on ? t("camilla.bypassOn") : t("camilla.bypassOff"));
   const loadFir = () => run(() => apply(firProcessing(fir), keep), t("camilla.loaded"));

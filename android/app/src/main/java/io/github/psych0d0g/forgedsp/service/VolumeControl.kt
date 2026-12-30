@@ -142,6 +142,8 @@ class VolumeControl(private val svc: ForgeService) {
     private fun followMaster() {
         val m = svc.masterValue ?: return
         if (!foreign) return
+        // a key pressed just now, its event still on the way: moving the index here swallowed it (#94)
+        if (index != last && last >= 0) { indexMoved(index, max); return }
         val i = toIndex(m, max)
         when (mode) {
             VolumeMode.ABSOLUTE -> if (absolute.active) moveIndex(i)
@@ -172,7 +174,9 @@ class VolumeControl(private val svc: ForgeService) {
         if (foreign && was >= 0 && m != null) {
             val t = rebase(i, was, m, mx, s.rangeDb)
             v = out(t, mx)
-            if (t == i || t < i || mode == VolumeMode.ABSOLUTE) { foreign = false; if (t != i) moveIndex(t) }
+            val low = belowRange(i, was, m, mx, s.rangeDb)
+            if (low != null) { v = minOf(low, out(1, mx)); if (i != 1) moveIndex(1) }   // the index still says nothing: foreign stays
+            else if (t == i || t < i || mode == VolumeMode.ABSOLUTE) { foreign = false; if (t != i) moveIndex(t) }
         }
         log("$mode: index $was -> $i/$mx, master $m -> $v")
         if (absolute.active) coupled = v
@@ -319,7 +323,11 @@ class VolumeControl(private val svc: ForgeService) {
             override fun onAdjustVolume(direction: Int) {
                 // from the master as the Forge has it now (GUI or other apps may have changed it)
                 val m = svc.masterGoal ?: run { log("remote: key $direction, master unknown, ignored"); return }
-                set(remoteStep(m) + direction * (s.stepDb * 2).roundToInt().coerceAtLeast(1))
+                if (direction == 0) return
+                val v = fixedStep(m, direction, s.stepDb, s.rangeDb)
+                currentVolume = remoteStep(v)
+                log("remote: key $direction, master $m -> $v")
+                write(v)
             }
             private fun set(v: Int) {
                 if (svc.masterValue == null) { log("remote: set $v, master unknown, ignored"); return }
@@ -330,7 +338,9 @@ class VolumeControl(private val svc: ForgeService) {
                 write(value)
             }
         }
-        val ms = session ?: MediaSession(svc, "ForgeDSP").also { session = it }
+        // Android hands the keys to the provider only through the handler of a callback: without one it drops
+        // them, and the mode did nothing (#94)
+        val ms = session ?: MediaSession(svc, "ForgeDSP").also { it.setCallback(object : MediaSession.Callback() {}, main); session = it }
         ms.setPlaybackToRemote(provider)
         // MediaSessionService gives the volume keys only to a session whose playback state is active
         // (MediaSessionStack.getDefaultVolumeSession: checkPlaybackActiveState(true)); without a state
@@ -386,11 +396,21 @@ class VolumeControl(private val svc: ForgeService) {
             return m to idx
         }
 
-        /** MIRROR_FIXED: master m one key step (delta, +up) of stepDb further; at or below -rangeDb muted */
+        /**
+         * The GUI set the master below the range (e.g. -50 dB at a range of 25 dB): keys up go in steps of the
+         * range from there. The lowest index would be a jump (to -23 dB). null = the index counts: the master is
+         * in the range, a way down, or the slider dragged further than a few keys.
+         */
+        fun belowRange(i: Int, was: Int, m: Int, mx: Int, rangeDb: Int): Int? =
+            if (m == 0 || masterDb(m) >= -rangeDb || i - was !in 1..3) null
+            else masterValue(masterDb(m) + (i - was) * rangeDb.toDouble() / mx)
+
+        /** MIRROR_FIXED, REMOTE: master m one key step (delta, +up) of stepDb further; down to -rangeDb or below:
+         *  muted; up from below the range (set by the GUI): a step from there, not muted */
         fun fixedStep(m: Int, delta: Int, stepDb: Double, rangeDb: Int): Int {
             val base = if (m == 0) -rangeDb.toDouble() else masterDb(m)
-            val db = (base + delta * stepDb).coerceIn(-rangeDb.toDouble(), 0.0)
-            return if (db <= -rangeDb) 0 else masterValue(db)
+            val db = (base + delta * stepDb).coerceAtMost(0.0)
+            return if (db <= -rangeDb && (delta <= 0 || m == 0)) 0 else masterValue(db)
         }
 
         /** ABSOLUTE after a start of the Forge with a start value at or below -rangeDb: Android's index at

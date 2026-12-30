@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- signature|preinstalled in the ROM; here the test grants and revokes it with pm -->
+    <permission android:name="com.avin.avant4.car.permission.FORGE_HOST" android:protectionLevel="dangerous" />
+    <application android:label="Fake ROM">
+        <service android:name=".HostService" android:exported="true" android:permission="com.avin.avant4.car.permission.FORGE_HOST">
+            <intent-filter><action android:name="com.avin.avant4.car.action.FORGE_HOST" /></intent-filter>
+        </service>
+        <provider android:name=".ForgeProvider" android:authorities="com.avin.avant4.car.forge" android:exported="true" />
+    </application>
+</manifest>
