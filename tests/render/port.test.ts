@@ -13,10 +13,11 @@ const line = vi.hoisted(() => ({
   /** answer lines of the device on their way */
   rx: (l: string): string | null => l,
   opened: 0, closed: 0, lose: (_why: string) => {},
+  slow: 0,       // ms each line waits
   open: null as null | (() => Promise<unknown>),
 }));
 vi.mock("../../src/lib/transport/sim", async (orig) => ({ ...(await orig<object>()), openSim: () => line.open!() }));
-const { app, comparePreset, connect, disconnect, endSilence, holdPort, restoreTuning, write } = await import("../../src/lib/app.svelte");
+const { app, comparePreset, connect, disconnect, endSilence, holdPort, muteAll, restoreTuning, undoChange, write } = await import("../../src/lib/app.svelte");
 
 async function openForge(): Promise<Transport> { return wire(await boot()); }
 const boot = async () => simTransport(await real.default({ print: () => undefined, printErr: () => undefined }), "V40-96ELN", { load: () => null, save: () => undefined }, 20);
@@ -28,7 +29,7 @@ async function wire(t: Transport): Promise<Transport> {
     write: async (l) => {
       line.tx.push(l.trim().replace(/;[0-9A-F]{2}$/, ""));
       const a = line.answer(l);
-      if (a === null) return t.write(l);
+      if (a === null) { if (line.slow) await wait(line.slow); return t.write(l); }
       if (a) setTimeout(() => listeners.forEach((f) => f(a)), 5);
     },
     close: async () => { line.closed++; await t.close(); } };
@@ -75,6 +76,27 @@ describe.skipIf(!real)("the port (gui#57, gui#58)", () => {
     await idle();
     expect(sets(from)).toEqual(["set.1 gain.out.2=101"]);
   });
+
+  // the firmware reports the mutes after each change (#.1 mute.out=[…]); 8 of them take longer than the pause that ends a step
+  it("mute all on a slow line, then a level: undo takes back the level only", async () => {
+    muteAll();
+    await idle();
+    await wait(900);
+    line.slow = 150;
+    muteAll();                                   // back to the mutes of before: all on
+    await idle();
+    line.slow = 0;
+    expect(app.device.mute).toEqual(Array(8).fill(0));
+    await wait(900);
+    app.device.gain.out[2] = 180;
+    write("gain.out.3", 180);
+    await idle();
+    await wait(900);
+    const from = line.tx.length;
+    await undoChange();
+    expect(sets(from).map((l) => l.replace(/=.*/, ""))).toEqual(["set.1 gain.out.3"]);
+    expect(app.error).toBe("");
+  }, 30_000);
 
   it("compare: silent from before the first change until the preset is back", async () => {
     const from = line.tx.length;
