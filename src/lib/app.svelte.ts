@@ -125,6 +125,7 @@ function attach(t: Transport) {
     const d = app.devices[a.device];
     if (!d) return;
     applyAnswer(d, a);
+    keepWritten(a.device);
     if (a.kind === "event" && a.register === "preset.loaded") presetLoaded(a.device);
   });
   app.transportName = t.name;
@@ -1220,6 +1221,14 @@ function advance(key: string, s: Slot) {
   slots.delete(key);
   app.writing--;
   if (s.failed) void readBack(s.reg, s.c, s.dev);
+}
+/** A line nobody asked for (the Forge reports all mutes after each one that changed) can be older than what is being written:
+ *  the values on their way stay, otherwise the undo history would take the old ones for a change. */
+function keepWritten(dev: number) {
+  for (const s of slots.values()) {
+    const value = s.next ?? (s.sent === undefined ? undefined : JSON.parse(s.sent) as Value);
+    if (s.dev === dev && value !== undefined && !s.failed) applyAnswer(app.devices[dev], { kind: "get", device: dev, register: s.reg.replace(/\.calc$/, ""), value, raw: "" });
+  }
 }
 /** a write failed (gui#57): the control shows again what the device has, not what was tried */
 async function readBack(reg: string, c: ForgeClient, dev: number) {
