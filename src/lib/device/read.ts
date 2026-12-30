@@ -1,4 +1,4 @@
-import type { ForgeClient } from "../protocol/client";
+import type { ForgeLink } from "../protocol/client";
 import type { Answer } from "../protocol/answer";
 import { applyAnswer, emptyState, type DeviceState } from "./model";
 
@@ -80,7 +80,7 @@ export interface ReadOptions {
  * Registers the firmware does not know are skipped.
  */
 export async function readDevice(
-  client: ForgeClient,
+  client: ForgeLink,
   onProgress: (p: ReadProgress) => void = () => {},
   o: ReadOptions = {},
 ): Promise<DeviceState> {

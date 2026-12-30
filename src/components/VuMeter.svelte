@@ -33,7 +33,7 @@
         if (d > bestDb) { bestDb = d; best = p; }
       }
       // "Eingang 2" / "Digital" (default names, either language), otherwise the user's names
-      const [l, r] = best.in.map(inName);
+      const [l, r] = best.in.map((n) => inName(n));
       const common = l.replace(/ L$/, "");
       label = bestDb <= FLOOR ? t("common.noSignal") : common !== l && r === `${common} R` ? common : `${l} / ${r}`;
       now = best.in.map((i) => vuToDb(vu[i - 1] ?? 0)) as [number, number];

@@ -85,7 +85,7 @@ export function demoState(n = 1): DeviceState {
     Object.assign(s.identity, { keyInfo: DEMO_KEY2, model: "CORED8", pcb: "4.1" });
     s.gain.out = [223, 223, 219, 219, 207, 207, 223, 223];
     s.mute = [0, 0, 0, 0, 0, 0, 0, 0];
-    ["Tür L", "Tür R", "Kick L", "Kick R", "Center", "Rear", "Sub 1", "Sub 2"].forEach((x, i) => (s.channelNames[i + 1] = x));
+    ["Front L", "Front R", "Kick L", "Kick R", "Center", "Rear", "Sub 1", "Sub 2"].forEach((x, i) => (s.channelNames[i + 1] = x));
   }
   return s;
 }
@@ -177,7 +177,7 @@ export class DemoTransport implements Transport {
   sd = new DemoCard();
   errors = "[[129,1],[3,2]]";
   dbgOut = 4;
-  events: Record<number, number> = { 58: 231, 59: 231 };
+  private ev: Record<number, Record<number, number>> = { 1: { 58: 231, 59: 231 }, 2: { 58: 231, 59: 231 } };   // by device
   dbgMode = 4;
   /** GALA (#71): speed from set system.kmh (3 s), else a drive in town and on the road */
   kmh = { v: 0, at: 0 };
@@ -197,8 +197,8 @@ export class DemoTransport implements Transport {
     let out = m[1] === "set" ? ` *.1 ${m[3]} ok` : ` !.1 ${m[3]} unknown command`;
     if (m[1] === "set" && m[3] === "system.errors") this.errors = "[]";
     const ev = /^event\.(\d+)\.value$/.exec(m[3]);
-    if (ev && m[1] === "set") this.events[Number(ev[1])] = Number(/=(\d+)/.exec(line)?.[1] ?? 0);
-    if (ev && m[1] === "get") out = ` <.1 ${m[3]}=${this.events[Number(ev[1])] ?? 255}`;
+    if (ev && m[1] === "set") this.ev[target][Number(ev[1])] = Number(/=(\d+)/.exec(line)?.[1] ?? 0);
+    if (ev && m[1] === "get") out = ` <.1 ${m[3]}=${this.ev[target][Number(ev[1])] ?? 255}`;
     if (m[1] === "set" && m[3] === "system.kmh") this.kmh = { v: Number(/=(\d+)/.exec(line)?.[1] ?? 0), at: Date.now() };
     if (m[1] === "get" && m[3] === "system.kmh") {
       const t = Date.now() / 1000;
