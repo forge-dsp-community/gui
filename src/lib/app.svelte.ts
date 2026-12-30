@@ -234,7 +234,7 @@ export async function connect(kind: "usb" | "esp" | "demo" | "sim") {
     app.status = "online";
     findSilent();
     historyReset();
-    if (!isAndroid()) await findChain();   // the app (#29): one Forge at the head unit, no device switch
+    await findChain();
   } catch (e) {
     if (e instanceof Outdated || my !== session) return;   // disconnected meanwhile, which has cleaned up
     app.error = explain(e);
@@ -324,7 +324,7 @@ export async function reload() { await readAgain(true); }
 /** the button: every Forge of the chain, also one that was added or came back meanwhile */
 export async function reloadAll() {
   await reload();
-  if (app.status === "online" && !app.demo && !isAndroid()) await findChain(true);
+  if (app.status === "online" && !app.demo) await findChain(true);
 }
 async function readAgain(fresh: boolean) {
   if (!client || app.demo) return;

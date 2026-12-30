@@ -21,6 +21,10 @@ data class Line(val kind: Char, val device: Int, val register: String, val value
         fun requestRegister(line: String): String? =
             Regex("""^\s*(?:get|set)\.\w+ ([A-Za-z0-9.*]+)""").find(line)?.groupValues?.get(1)
 
+        /** device of a request line ("get.2 reg" -> 2), null if it names none by number */
+        fun requestDevice(line: String): Int? =
+            Regex("""^\s*(?:get|set)\.(\d+) """).find(line)?.groupValues?.get(1)?.toIntOrNull()
+
         /** modc.N=[enable,type,FLAGS,e1,e2,e3,e4,SETS] -> (N, enable, type, events) */
         fun modc(l: Line): Modc? {
             val n = l.register.removePrefix("modc.").toIntOrNull() ?: return null

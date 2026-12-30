@@ -201,7 +201,7 @@ class Bridge(private val act: MainActivity, private val web: WebView) {
 
     /** read the volume block again (after the control blocks changed) */
     @JavascriptInterface
-    fun refreshMaster() { act.lifecycleScope.launch { svc?.readMaster() } }
+    fun refreshMaster() { act.lifecycleScope.launch { svc?.readMaster(); svc?.readChain() } }
 
     /** self-update from the GitHub releases: state as JSON, check, download and install */
     @JavascriptInterface

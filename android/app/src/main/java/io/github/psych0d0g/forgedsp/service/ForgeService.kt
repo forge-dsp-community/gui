@@ -86,12 +86,20 @@ class ForgeService : Service() {
     /** start value of the master event (event.N.init, the Forge sets the master to it when it starts); null = unknown */
     @Volatile var masterInit: Int? = null
         private set
+    /** a Forge behind the first one in the RS485 chain (gui#30): the events of its master, null = it has no volume block */
+    private class Far(val events: List<Int>?, @Volatile var value: Int?)
+    /** the Forges behind the first, by device number; known until the USB is gone (one that restarts comes back) */
+    private val chain = java.util.concurrent.ConcurrentHashMap<Int, Far>()
+    /** a Forge answered there, but its blocks could not be read */
+    @Volatile private var chainUnread = false
+    private val chainLock = Mutex()
+    @Volatile private var chainSeen = 0L
     private var lastLine = 0L
     private val connectLock = Mutex()
     private var keepalive: Job? = null
 
     // --- own requests: answers by register ------------------------------------------------------
-    private class Waiter(val reg: String, val isSet: Boolean) {
+    private class Waiter(val reg: String, val isSet: Boolean, val device: Int?) {
         val wild = reg.endsWith("*")
         val prefix = reg.removeSuffix("*")
         val lines = mutableListOf<Line>()
@@ -101,7 +109,8 @@ class ForgeService : Service() {
          *  or the confirmation of a GUI write to the same register answered a get of another app before */
         fun takes(l: Line): Boolean {
             val kindOk = if (isSet) l.kind == '*' || l.kind == '!' else l.kind == '<' || l.kind == '!'
-            return kindOk && (if (wild) l.register.startsWith(prefix) else l.register == reg)
+            // the same register of another Forge of the chain is not the answer (gui#30)
+            return kindOk && (device == null || l.device == device) && (if (wild) l.register.startsWith(prefix) else l.register == reg)
         }
     }
     private val waiters = CopyOnWriteArrayList<Waiter>()
@@ -190,7 +199,7 @@ class ForgeService : Service() {
         // the late answer of a request that gave up is not the GUI's either
         if (set?.waiter != null) taken = true
         if (l.isEvent) CommandReceiver.event(this, l.raw)
-        if (l.isEvent && l.register == "preset.loaded") level?.onPresetLoaded(l.value)
+        if (l.device == 1 && l.isEvent && l.register == "preset.loaded") level?.onPresetLoaded(l.value)
         // device 1 only: the others of an RS485 chain have their own master
         if (l.device == 1 && master?.any { l.register == "event.$it.value" } == true) {
             if (set != null) {
@@ -202,7 +211,18 @@ class ForgeService : Service() {
                 if (!masterBusy) masterIs(it, own = false)
             }
         }
-        if (restarts(l)) scope.launch { readMaster() }
+        if (l.device > 1) chain[l.device]?.let { f ->
+            if (f.events?.any { l.register == "event.$it.value" } == true) {
+                if (set != null) { if (l.kind == '*' && set.value in 0..255) f.value = set.value }
+                else l.value?.trim()?.toIntOrNull()?.let { f.value = it }
+            }
+        }
+        if (restarts(l)) scope.launch { if (l.device == 1) readMaster() else readChain() }
+        // the GUI talks to a Forge the service does not know yet (switched on later)
+        else if (l.device > 1 && l.kind == '<' && !chain.containsKey(l.device) && status == Status.ONLINE && System.currentTimeMillis() - chainSeen > 5000) {
+            chainSeen = System.currentTimeMillis()
+            scope.launch { readChain() }
+        }
         return taken
     }
 
@@ -213,14 +233,14 @@ class ForgeService : Service() {
         if (!own) volume?.onMaster(v)
     }
 
-    @Volatile private var uptimeS = -1L
+    /** by device: each Forge of the chain counts for itself */
+    private val uptimeS = java.util.concurrent.ConcurrentHashMap<Int, Long>()
     /** #57: another preset, or the Forge started again: the volume block and the master may be others */
     private fun restarts(l: Line): Boolean {
         if (l.isEvent) return l.register == "preset.loaded" || l.register == "system.boot"
         if (l.kind != '<' || l.register != "system.uptime") return false
         val s = l.value?.let { Regex("""\d+""").find(it) }?.value?.toLongOrNull() ?: return false
-        val back = s < uptimeS
-        uptimeS = s
+        val back = s < (uptimeS.put(l.device, s) ?: -1L)
         return back
     }
 
@@ -239,7 +259,7 @@ class ForgeService : Service() {
         if (viaHost) return if (status != Status.ONLINE && !fromOutside) emptyList() else hostRequest(line, timeoutMs)
         if (quiet || status != Status.ONLINE && !fromOutside && status != Status.CONNECTING) return emptyList()
         val reg = Line.requestRegister(line) ?: return emptyList()
-        val w = Waiter(reg, line.trimStart().startsWith("set"))
+        val w = Waiter(reg, line.trimStart().startsWith("set"), Line.requestDevice(line))
         waiters.add(w)
         try {
             if (!send((line.trimEnd() + "\r\n").toByteArray(Charsets.ISO_8859_1), own = !fromOutside, sets = if (w.isSet) listOf(w) else emptyList())) return emptyList()
@@ -270,7 +290,7 @@ class ForgeService : Service() {
     /** the lines out in one write, without waiting; null = not sent */
     private fun post(lines: List<String>): List<Waiter>? {
         if (quiet || status != Status.ONLINE) return null
-        val ws = lines.map { l -> Waiter(Line.requestRegister(l) ?: return null, l.trimStart().startsWith("set")) }
+        val ws = lines.map { l -> Waiter(Line.requestRegister(l) ?: return null, l.trimStart().startsWith("set"), Line.requestDevice(l)) }
         waiters.addAll(ws)
         val bytes = lines.joinToString("") { it.trimEnd() + "\r\n" }.toByteArray(Charsets.ISO_8859_1)
         if (send(bytes, sets = ws.filter { it.isSet })) return ws
@@ -369,6 +389,8 @@ class ForgeService : Service() {
             if (!ping() && !l.setBaud(38400)) return
         }
         readMaster()
+        // before anything sets the volume: absolute volume plays at full level, so every Forge has to follow
+        readChain(300)
         if (link !== l) return
         foreground()
         setStatus(Status.ONLINE)
@@ -396,12 +418,72 @@ class ForgeService : Service() {
         notifyState()
     }
 
+    /**
+     * The Forges behind the first one (gui#30): their volume block, so the volume keys set every master. A known
+     * one that does not answer now (it loads a preset, it restarts) stays; the USB gone clears them all.
+     */
+    suspend fun readChain(pingMs: Long = 600) {
+        if (!chainLock.tryLock()) return
+        try {
+            chainUnread = false
+            for (n in 2..CHAIN_MAX) {
+                if (request("get.$n system.ping", pingMs).none { it.kind == '<' }) { if (chain.containsKey(n)) continue else break }
+                val blocks = request("get.$n modc.*", 2500).mapNotNull { Line.modc(it) }
+                if (blocks.isEmpty()) { if (!chain.containsKey(n)) chainUnread = true; continue }
+                val ev = masterEvents(blocks)
+                val v = ev?.firstOrNull()?.let { e -> request("get.$n event.$e.value").firstOrNull { it.kind == '<' }?.value?.trim()?.toIntOrNull() }
+                chain[n] = Far(ev, v)
+                android.util.Log.i("ForgeVol", "chain: device $n, master events $ev value $v")
+            }
+        } finally { chainLock.unlock() }
+        volume?.onChain()
+    }
+
+    /** every Forge behind the first has a volume block and its master at v (true without a chain) */
+    fun chainAt(v: Int) = !chainUnread && chain.values.all { it.events != null && it.value == v }
+    /** every Forge behind the first can be set */
+    fun chainFollows() = !chainUnread && chain.values.all { it.events != null }
+
+    private val far = Channel<Int>(Channel.CONFLATED)
+    private var farJob: Job? = null
+    /** the value set last */
+    @Volatile private var farWant = -1
+    /**
+     * The master of the Forges behind the first. On its own way: the first one, which the driver turns, never
+     * waits for the chain; of the values that come meanwhile the latest wins.
+     */
+    fun setChain(v: Int) {
+        if (chain.isEmpty()) return
+        synchronized(masterLock) {
+            if (farJob == null) farJob = scope.launch { for (x in far) writeChain(x) }
+        }
+        farWant = v
+        far.trySend(v)
+    }
+
+    private suspend fun writeChain(v: Int) {
+        // a Forge that loads a preset passes nothing on for a while
+        for (attempt in 1..3) {
+            val lines = chain.toSortedMap().flatMap { (n, f) -> (f.events ?: emptyList()).map { "set.$n event.$it.value=$v" } }
+            if (lines.isEmpty()) return
+            val ans = requestBatch(lines, MASTER_WAIT_MS)
+            if (viaHost) for ((i, l) in lines.withIndex()) if (ans.getOrNull(i)?.any { it.kind == '*' } == true) chain[Line.requestDevice(l)]?.value = v
+            if (ans.size == lines.size && ans.all { a -> a.any { it.kind == '*' } }) return
+            if (status != Status.ONLINE || quiet || farWant != v) return
+            delay(300)
+        }
+        android.util.Log.w("ForgeVol", "chain: master $v not confirmed")
+    }
+
     private fun startKeepalive() {
         keepalive?.cancel()
         keepalive = scope.launch {
             var misses = 0
+            var looks = 0
             while (isActive) {
                 delay(10_000)
+                // the second Forge may start later than the first
+                if (chain.isEmpty() && looks < 3 && status == Status.ONLINE && !quiet) { looks++; readChain() }
                 if (quietForNothing()) {
                     android.util.Log.i("ForgeSvc", "quiet false (no bootloader answered)")
                     quiet = false
@@ -427,7 +509,9 @@ class ForgeService : Service() {
         // this connection. The next one never got past CONNECTING with it. In an update it stays (#41).
         if (!booting && !rawAnswered) quiet = false
         setWrites.clear()
-        uptimeS = -1
+        uptimeS.clear()
+        chain.clear()
+        chainUnread = false
         setStatus(Status.SEARCHING)
         guiGone?.invoke()
         // last: a handshake of the keepalive may be what called this (#62)
@@ -510,6 +594,7 @@ class ForgeService : Service() {
             sent = v
             masterOpen.incrementAndGet()
             val lines = (master ?: emptyList()).map { "set.1 event.$it.value=$v" }
+            setChain(v)
             // sent here, in order; only the answers are waited for aside
             val ws = if (viaHost) null else post(lines)
             open.addLast(scope.async {
@@ -913,6 +998,8 @@ class ForgeService : Service() {
         /** a whole answer of the firmware, e.g. `<.1 system.ping="pong"` */
         private val FIRMWARE_LINE = Regex("""[<*]\.\d+ [a-z]+\.[a-z0-9.]+(=[ -~]*| ok)\r?\n""")
         private const val QUIET_MAX_MS = 10_000L
+        /** as many as the GUI looks for (CHAIN_MAX in app.svelte.ts) */
+        private const val CHAIN_MAX = 6
         private const val MASTER_PACE_MS = 40L
         private const val MASTER_WAIT_MS = 800L
         private const val MASTER_OPEN = 3
