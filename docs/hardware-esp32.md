@@ -20,15 +20,45 @@ Zwei RJ45-Buchsen, jede mit eigenem **Full-Duplex**-Transceiver an 3,3 V (getren
 - **Keine Versorgung auf den Buchsen.** Der ESP braucht eine eigene Stromversorgung.
 - PWR.ON (Pin 7, nur Buchse 1): Pegel und Richtung noch unklar, nicht anschließen.
 
+## Welche Buchse?
+
+**Die Brücke gehört an Buchse 1 („Master“).** Befehle wertet der Forge nur auf USB, auf Buchse 1 und auf Kanal 2
+(USARTD0, siehe unten) aus. Was an Buchse 2 („Slave“) ankommt, hält er für die Antwort eines nachgeschalteten Geräts:
+Er zählt die Adresse hoch und reicht die Zeile nach oben weiter, ausgeführt wird nichts (Firmware,
+`src/cmd/cmd_route.c`, `cmd_check4buffer`).
+
+Buchse 1 ist nur offen, wenn der **IR-Empfänger ausgeschaltet** ist, denn beide teilen sich den Anschluss
+(`iface_init`). Der Forge entscheidet das beim Start, nach dem Umschalten also neu starten.
+
 ## Brücke
 
-| ESP32 | Transceiver (z. B. MAX3490, 3,3 V) | RJ45 der Brücke |
-|---|---|---|
-| GPIO17 (TX, einstellbar) | DI | Y → Pin 3, Z → Pin 6 |
-| GPIO16 (RX, einstellbar) | RO | A → Pin 1, B → Pin 2 (120 Ω zwischen A und B) |
-| GND | GND | Pin 8 |
-| 3V3 | VCC | – |
+Die RJ45 der Brücke ist wie Buchse 2 eines vorgeschalteten Forge belegt, ein 1:1-Patchkabel führt in Buchse 1:
 
-Die RJ45 der Brücke ist wie Buchse 1 eines Forge belegt. Ein normales Patchkabel geht damit in **Buchse 2** des Forge, die Brücke sitzt dann wie ein vorgeschaltetes Gerät vor der Kette.
+| ESP32 | Transceiver (z. B. MAX3490, 3,3 V) | RJ45 der Brücke | Buchse 1 des Forge |
+|---|---|---|---|
+| GPIO17 (TX, einstellbar) | DI | Y → Pin 1, Z → Pin 2 | A, B (Empfang) |
+| GPIO16 (RX, einstellbar) | RO | A ← Pin 3, B ← Pin 6 (120 Ω zwischen A und B) | Y, Z (Senden) |
+| GND | GND | Pin 8 | GND |
+| 3V3 | VCC | – | – |
 
-Offen: am Gerät bestätigen, dass Befehle über Buchse 2 wie über USB beantwortet werden; Versorgung aus dem Bordnetz (12 V → 3,3 V).
+Pin 7 (PWR.ON) der Brücke bleibt frei.
+
+Boards: klassischer ESP32 (`esp32dev`, Vorgabe) oder ESP32-S3 (`esp32-s3-devkitc-1`), mit denselben GPIOs.
+
+## Ohne Transceiver: X-EXT_AUDIO
+
+Kanal 2 (USARTD0) liegt mit 3,3-V-TTL auf der Stiftleiste X-EXT_AUDIO (2x4), Standard 19200 8N1:
+
+| ESP32 | X-EXT_AUDIO |
+|---|---|
+| TX | Pin 6 (RTX.BT.RX, Eingang des Forge) |
+| RX | Pin 8 (RTX.BT.TX, Ausgang des Forge) |
+| GND | Pin 1 oder 7 |
+
+Dafür in menuconfig die Baudrate der Brücke auf 19200 stellen. Den ESP nicht aus den 3,3 V an Pin 2 versorgen: Das WLAN zieht
+Spitzen um 0,5 A, die Belastbarkeit ist unbekannt.
+
+## Offen
+
+- Nichts davon ist bisher am Gerät bestätigt; die Angaben stammen aus Schaltplan und Firmware (Test: #69).
+- Versorgung aus dem Bordnetz (12 V → 3,3 V).
