@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { grab } from "../lib/grab";
   // Fader working on a fraction 0..1 (bottom..top, or left..right with horizontal); the parent maps it
   // to its value. Upright on the pages, horizontal in the top bar (master).
   let { frac, zero = null, label, valuetext, disabled = false, horizontal = false, onfrac, onstep }: {
@@ -16,7 +17,7 @@
   }
   function down(e: PointerEvent) {
     if (disabled) return;
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    grab(e);
     dragging = true;
     at(e);
   }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { grab } from "../lib/grab";
   import { t } from "../lib/i18n/index.svelte";
   import { app, outName, setPoolLengths } from "../lib/app.svelte";
   import { checkLengths, freeOf, lastUsed, lostBands, poolCores, type PoolCore } from "../lib/device";
@@ -58,8 +59,7 @@
     if (busy) return;
     const bar = (e.currentTarget as HTMLElement).closest(".bar") as HTMLElement;
     drag = { k, i, x: e.clientX, width: bar.clientWidth, start: [...lens(k)] };
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    e.preventDefault();
+    grab(e);
   }
   function move(e: PointerEvent) {
     if (drag) shift(drag.k, drag.start, drag.i, Math.round(((e.clientX - drag.x) / drag.width) * drag.k.size));
