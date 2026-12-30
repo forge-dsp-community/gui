@@ -119,6 +119,17 @@ class VolumeControl(private val svc: ForgeService) {
         }
     }
 
+    /**
+     * The Forges behind the first were read (gui#30). Android plays at full level in absolute volume: one that
+     * restarted or was switched on later gets the master at once, one without a volume block ends it.
+     */
+    fun onChain() = main.post {
+        if (mode != VolumeMode.ABSOLUTE) return@post
+        if (!absolute.active) { tryAbsolute(); return@post }
+        if (!svc.chainFollows()) { log("absolute: a Forge of the chain has no volume block"); absolute.disable(); svc.stateChanged() }
+        else svc.masterGoal?.let { if (!svc.chainAt(it)) svc.setChain(it) }
+    }
+
     /** the Forge does not answer (any more): no absolute volume without control, at once */
     fun onOffline() = absolute.disable()
 
@@ -198,6 +209,7 @@ class VolumeControl(private val svc: ForgeService) {
      */
     private fun tryAbsolute() {
         if (svc.status != ForgeService.Status.ONLINE || absolute.active || starting) return
+        if (!svc.chainFollows()) { log("absolute: a Forge of the chain has no volume block, stays off"); return }
         val m = svc.masterValue ?: return
         val mx = absolute.max
         val i = index.coerceIn(0, mx)
@@ -208,6 +220,7 @@ class VolumeControl(private val svc: ForgeService) {
         android.util.Log.i("ForgeVol", "absolute: master $m init ${svc.masterInit} index $i/$mx switched $switched -> $target")
         starting = true
         if (m != target) svc.setMaster(target)
+        if (!svc.chainAt(target)) svc.setChain(target)
         whenMaster(target, 40) { ok ->
             starting = false
             if (!ok || mode != VolumeMode.ABSOLUTE || svc.status != ForgeService.Status.ONLINE) return@whenMaster
@@ -223,7 +236,7 @@ class VolumeControl(private val svc: ForgeService) {
 
     /** waits (on the main thread) until the master is written, at most tries x 50 ms */
     private fun whenMaster(v: Int, tries: Int, then: (Boolean) -> Unit) {
-        if (svc.masterValue == v) then(true)
+        if (svc.masterValue == v && svc.chainAt(v)) then(true)
         else if (tries <= 0) then(false)
         else main.postDelayed({ whenMaster(v, tries - 1, then) }, 50)
     }
