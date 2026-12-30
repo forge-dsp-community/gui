@@ -1177,6 +1177,8 @@ export const EN: Record<Key, string> = {
   "android.absOff": "Absolute volume off (Forge not connected or no USB audio device): Android controls as usual.",
   "android.range": "Range",
   "android.rangeHint": "from very quiet to 0 dB (Android's top)",
+  "android.max": "Upper limit",
+  "android.maxHint": "Android sets the master no louder than this (-60 to 0, 0 = no limit). The master in the GUI is not limited.",
   "android.step": "Step per key press",
   "android.stepHint": "mirror fixed and remote",
   "android.autostart": "Start with the head unit",

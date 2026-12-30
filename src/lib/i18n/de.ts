@@ -1177,6 +1177,8 @@ export const DE = {
   "android.absOff": "Absolute Lautstärke nicht aktiv (Forge nicht verbunden oder kein USB-Audiogerät): Android regelt normal.",
   "android.range": "Bereich",
   "android.rangeHint": "von ganz leise bis 0 dB (Android-Maximum)",
+  "android.max": "Obergrenze",
+  "android.maxHint": "lauter stellt Android den Master nicht (-60 bis 0, 0 = keine Grenze). Der Master in der GUI bleibt frei.",
   "android.step": "Schritt je Tastendruck",
   "android.stepHint": "Spiegeln fest und Remote",
   "android.autostart": "Mit dem Headunit starten",
