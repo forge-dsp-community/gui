@@ -3,10 +3,12 @@
   // (core 1: input delay and level, mixer, sums A/B; before the output chains) at the optical port 2
   // instead of scanning the inputs.
   import { i18n, t } from "../lib/i18n/index.svelte";
-  import { app, setDigitalOnly, view, watchLevels, writeOnce } from "../lib/app.svelte";
+  import { app, setDigitalOnly, view, watchLevels, writeOnce as writeTo } from "../lib/app.svelte";
   import { secondCt7302, vuToDb } from "../lib/device";
 
-  const d = $derived(app.device);
+  let { dev = 1 }: { dev?: number } = $props();
+  const d = $derived(app.devices[dev]);
+  const writeOnce = (reg: string, v: number) => writeTo(reg, v, undefined, dev);
   // a port firmware before 2.7 does not know system.spdif.out: section shown, choice locked
   const known = $derived(d.spdifOut !== null);
   let err = $state("");
@@ -25,7 +27,7 @@
   }
 
   // level at the tap (forge-dsp-firmware#91): read only while the DSP mode is chosen and the firmware knows it
-  $effect(() => { if (d.spdifOut === 1 && d.vuSpdif !== null) return watchLevels("spdif"); });
+  $effect(() => { if (d.spdifOut === 1 && d.vuSpdif !== null) return watchLevels("spdif", dev); });
   const lvl = (raw: number) => { const db = vuToDb(raw); return db <= -120 ? "−∞" : `${db.toFixed(0).replace("-", "−")} dB`; };
   const pct = (raw: number) => `${Math.max(0, Math.min(100, ((vuToDb(raw) + 80) / 80) * 100))}%`;
 
@@ -54,9 +56,9 @@
   <p class="muted small">{t("spdif.intro")} <a href="https://github.com/forge-dsp-community/firmware/blob/main/docs/spdif-out.md" target="_blank" rel="noreferrer">{t("spdif.guide")}</a></p>
   {#if !known}<p class="small warntxt" data-testid="spdif-needs-fw">{t("spdif.needsFw")}</p>{/if}
   <div class="choice" role="radiogroup" aria-label={t("spdif.title")}>
-    <label><input type="radio" name="spdifout" checked={d.spdifOut !== 1} disabled={busy || !known} onchange={() => set(0)} />
+    <label><input type="radio" name="spdifout{dev}" checked={d.spdifOut !== 1} disabled={busy || !known} onchange={() => set(0)} />
       <span><strong>{t("spdif.scan")}</strong><small class="muted">{t("spdif.scanHint")}</small></span></label>
-    <label><input type="radio" name="spdifout" checked={d.spdifOut === 1} disabled={busy || !known} onchange={() => set(1)} />
+    <label><input type="radio" name="spdifout{dev}" checked={d.spdifOut === 1} disabled={busy || !known} onchange={() => set(1)} />
       <span><strong>{t("spdif.dsp")}</strong><small class="muted">{t("spdif.dspHint")}</small></span></label>
   </div>
   {#if err}<p class="small errtxt">{t("spdif.refused", { err })}</p>{/if}

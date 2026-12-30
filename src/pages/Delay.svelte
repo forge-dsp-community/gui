@@ -116,7 +116,7 @@
   {@const d = app.devices[n]}
   {@const inGroup = inputDelayGroup(d)}
   {@const outGroups = delayGroups(d).filter((g) => !hidden(g, d))}
-  <section class="dev" data-testid="delay-{n}" aria-label={devs.length > 1 ? t("app.chainName", { n }) : undefined}>
+  <section class="dev" id="forge-{n}" data-testid="delay-{n}" aria-label={devs.length > 1 ? t("app.chainName", { n }) : undefined}>
     <DeviceTitle dev={n} />
     {#if inGroup}
       <div class="panel desk">

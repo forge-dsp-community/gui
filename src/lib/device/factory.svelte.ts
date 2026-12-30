@@ -4,7 +4,7 @@
  * comparison and the offer to write the calibration back must survive that.
  */
 export type Cal = { fine: number | null; supply: number[] | null; vcc: number | null };
-export const fr = $state({
+const fresh = () => ({
   phase: "idle" as "idle" | "confirm" | "running" | "done",
   before: null as Cal | null,
   after: null as Cal | null,
@@ -12,3 +12,5 @@ export const fr = $state({
   waited: 0,
   restored: "",
 });
+/** by device of the chain (#30) */
+export const factory = $state(Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [n, fresh()])) as Record<number, ReturnType<typeof fresh>>);

@@ -1,15 +1,15 @@
 <script lang="ts">
-  import { app, meter, outName, resetMeter, setMeter, setVuFloor, VU_FLOORS, type MeterSource } from "../lib/app.svelte";
+  import { allDevices, app, meter, outName, resetMeter, setMeter, setVuFloor, VU_FLOORS, type MeterSource } from "../lib/app.svelte";
   import { i18n, LANGS, setLang, t, tk, type Lang, tx } from "../lib/i18n/index.svelte";
   import AndroidPanel from "../components/AndroidPanel.svelte";
   import ExtLevelPanel from "../components/ExtLevelPanel.svelte";
   import { isAndroid } from "../lib/android";
 
   // Settings of this GUI (stored in the browser, not in the Forge).
-  const outs = $derived(Math.max(8, app.device.gain.out.length));
+  const outs = $derived(Math.max(8, ...allDevices().map((n) => app.devices[n].gain.out.length)));
   const SIDES = [{ v: 0, t: tk("settings.left") }, { v: 1, t: tk("settings.right") }, { v: -1, t: tk("settings.none") }];
   const setSide = (i: number, v: number) => setMeter(meter.source, meter.sides.map((x, k) => (k === i ? v : x)));
-  const noOutputLevels = $derived(app.status === "online" && app.device.vuOut === null);
+  const noOutputLevels = $derived(app.status === "online" && allDevices().every((n) => app.devices[n].vuOut === null));
 </script>
 
 <header class="head">
@@ -61,7 +61,7 @@
       <tbody>
         {#each { length: outs } as _, i}
           <tr>
-            <td><span class="n num">{i + 1}</span> {outName(i + 1)}</td>
+            <td><span class="n num">{i + 1}</span> {allDevices().map((n) => outName(i + 1, app.devices[n])).join(" / ")}</td>
             {#each SIDES as s}
               <td class="c"><input type="radio" name="side{i}" checked={meter.sides[i] === s.v}
                 aria-label={t("settings.outputNSide", { n: i + 1, side: tx(s.t) })} onchange={() => setSide(i, s.v)} /></td>

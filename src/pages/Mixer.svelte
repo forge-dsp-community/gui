@@ -17,7 +17,7 @@
 </header>
 
 {#each devs as n (n)}
-  <section class="dev" data-testid="mixer-{n}" aria-label={devs.length > 1 ? t("app.chainName", { n }) : undefined}>
+  <section class="dev" id="forge-{n}" data-testid="mixer-{n}" aria-label={devs.length > 1 ? t("app.chainName", { n }) : undefined}>
     <DeviceTitle dev={n} />
     <MixerDevice dev={n} bind:allOver={over[n]} />
   </section>

@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { app, chNumber, inName, outName, selectDevice, watchLevels, type PageId } from "../lib/app.svelte";
+  import { tick } from "svelte";
+  import { app, chNumber, inName, outName, watchLevels, type PageId } from "../lib/app.svelte";
   import { decodeStartup, formatUptime, INPUT_PAIRS, isPort, rawToDb } from "../lib/device";
   import Icon from "./Icon.svelte";
   import LevelBar from "./LevelBar.svelte";
@@ -13,7 +14,13 @@
   const allBq = $derived(Object.values(d.biquads).flatMap((c) => Object.values(c)));
   const activeBq = $derived(allBq.filter((b) => b.type !== 0 && (b.flags & 0x80) !== 0).length);
   const delayed = $derived(d.delay.out.filter((x) => x > 0).length);
-  const go = async (p: PageId) => { await selectDevice(dev); app.page = p; };
+  /** opens the page at the part of this Forge */
+  const go = async (p: PageId) => {
+    app.focus = dev;
+    app.page = p;
+    await tick();
+    if (dev > 1) document.getElementById(`forge-${dev}`)?.scrollIntoView();
+  };
   // the input and output panels show their levels
   $effect(() => watchLevels("in", dev));
   $effect(() => watchLevels("out", dev));

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { app, chainMaster, selectDevice, setMaster } from "../lib/app.svelte";
+  import { app, chainMaster, setMaster } from "../lib/app.svelte";
   import { masterDb, masterOf, masterValue } from "../lib/device";
   import VFader from "./VFader.svelte";
   import { t } from "../lib/i18n/index.svelte";
@@ -35,7 +35,7 @@
     <label class="num val"><input value={text} onchange={typed} aria-label={t("ui.masterDB")} disabled={db === null} /><span>dB</span></label>
     {#each c?.off ?? [] as o (o.dev)}
       {#if o.value === null}
-        <button class="ghost off" title={t("ui.masterMissingHint", { n: o.dev })} onclick={async () => { await selectDevice(o.dev); app.page = "modc"; }}>{t("ui.masterMissing", { n: o.dev })}</button>
+        <button class="ghost off" title={t("ui.masterMissingHint", { n: o.dev })} onclick={() => (app.page = "modc")}>{t("ui.masterMissing", { n: o.dev })}</button>
       {:else}
         <span class="off num" title={t("ui.masterOffHint", { n: o.dev })}>{t("ui.masterOff", { n: o.dev, db: masterDb(o.value).toFixed(1).replace("-", "−") })}</span>
       {/if}

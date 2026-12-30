@@ -3,21 +3,27 @@
   // calibrations (main clock fine tune, supply calibration, VCC calibration) and the identity. As a
   // second safety net the calibrations are shown and offered as a file before, and compared after.
   import { t } from "../lib/i18n/index.svelte";
-  import { app, query, recoverRate, reload, writeOnce, holdPort } from "../lib/app.svelte";
+  import { app, awaitRestart, holdPort, query as queryOf, recoverRate, reload as reloadFirst, reloadQuiet, writeOnce as writeTo } from "../lib/app.svelte";
   import { exportState } from "../lib/device";
   import { saveFile } from "../lib/saveFile";
   import { androidKeepScreenOn } from "../lib/android";
 
-  import { fr, type Cal } from "../lib/device/factory.svelte";
+  import { factory, type Cal } from "../lib/device/factory.svelte";
+
+  let { dev }: { dev: number } = $props();
+  const fr = $derived(factory[dev]);
+  const query = (reg: string) => queryOf(reg, dev);
+  const writeOnce = (reg: string, v: number | number[], ms?: number) => writeTo(reg, v, ms, dev);
+  const reload = () => (dev === 1 ? reloadFirst() : reloadQuiet(dev));
 
   const MAINCLOCK = 68;   // MODC type "main clock": sets 1/2 = fine tune (int16)
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const int16 = (v: number) => (v > 32767 ? v - 65536 : v);
   const day = () => new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
-  const model = () => app.device.identity.model || "forge";
+  const model = () => app.devices[dev].identity.model || "forge";
 
   function fineTune(): number | null {
-    const b = Object.values(app.device.modc).find((m) => m.type === MAINCLOCK && m.enable);
+    const b = Object.values(app.devices[dev].modc).find((m) => m.type === MAINCLOCK && m.enable);
     return b ? int16((b.sets[0] ?? 0) | ((b.sets[1] ?? 0) << 8)) : null;
   }
   async function readCal(): Promise<Cal> {
@@ -42,13 +48,13 @@
     fr.phase = "confirm";
   }
   function saveBackup() {
-    saveFile(exportState(app.device), `forge-zustand-${model()}-${day()}.json`, "application/json");
+    saveFile(exportState(app.devices[dev]), `forge-zustand-${model()}-${day()}.json`, "application/json");
     saveFile(`Forge ${model()} - Kalibrierung vor dem Werks-Reset (${day()})\n${calText(fr.before)}\n`, `forge-kalibrierung-${model()}-${day()}.txt`, "text/plain");
   }
   async function run() {
     if (!confirm(t("factory.confirmFinal"))) return;
     fr.phase = "running"; fr.err = ""; fr.waited = 0;
-    const release = holdPort({ restarts: true });
+    const release = holdPort({ restarts: true }), back = awaitRestart(dev);
     androidKeepScreenOn(true);
     try {
       // a slow line answers late (seen in the Android VM after 1.5 s): wait longer; without an answer
@@ -77,11 +83,12 @@
       }
       if (!up) { fr.err = t("factory.noAnswer"); fr.phase = "confirm"; return; }
       await reload();
-      if (app.device.identity.port === null) await reload();   // a restart came in between: once more
+      if (app.devices[dev].identity.port === null) await reload();   // a restart came in between: once more
       fr.after = await readCal();
       fr.phase = "done";
     } finally {
       release();
+      back();
       androidKeepScreenOn(false);
     }
   }

@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, type Component } from "svelte";
   import { holdPreset } from "./lib/device/hold";
-  import { allDevices, app, connect, disconnect, endSilence, forgetSilence, history, muteAll, redoChange, saveTuningFile, selectDevice, toggleOut, undoChange, findSim, portChoice, sim, refreshPorts, reloadAll, silentDevice, usbAvailable, type PageId } from "./lib/app.svelte";
+  import { allDevices, app, connect, disconnect, endSilence, forgetSilence, history, muteAll, redoChange, saveTuningFile, toggleOut, undoChange, findSim, portChoice, sim, refreshPorts, reloadAll, silentDevice, usbAvailable, type PageId } from "./lib/app.svelte";
   import PortPicker from "./components/PortPicker.svelte";
   import Shortcuts from "./components/Shortcuts.svelte";
   import { inField, pageKeys, shortcuts } from "./lib/keys.svelte";
@@ -131,14 +131,16 @@
     app.navOpen = false;
   }
   const online = $derived(app.status === "online");
-  // These pages show one Forge at a time and need the choice in the header; all others show the whole chain (#30).
-  const ONE_DEVICE: PageId[] = ["modc", "biquads", "presets", "device", "diagnose", "sdcard", "firmware", "console"];
-  const oneDevice = $derived(ONE_DEVICE.includes(app.page) || isAndroid());
-  const shownDevices = $derived(oneDevice ? [app.target] : allDevices());
+  const shownDevices = $derived(allDevices());
   const models = $derived(shownDevices.map((n) => app.devices[n]?.identity.model).filter(Boolean).join(" + "));
   const title = $derived(app.bootloader ? (app.device.identity.model ? t("app.forgeBootloaderModel", { model: app.device.identity.model }) : t("app.forgeBootloader"))
     : app.bootWait ? t("app.waitingBootloader") : models ? `Forge DSP ${models}` : t("app.noDevice"));
 </script>
+
+<!-- pages about the device itself: a section for every Forge of the chain (#30) -->
+{#snippet each(Page: Component<{ dev?: number }>)}
+  {#each allDevices() as n (n)}<div class="forge" id="forge-{n}" data-testid="forge-{n}"><Page dev={n} /></div>{/each}
+{/snippet}
 
 <svelte:window onkeydown={keys} onkeyup={keyUp} onblur={() => (shortcuts.phaseKey = false)} />
 <div class="shell" class:nav-open={app.navOpen}>
@@ -168,12 +170,6 @@
         <span class="muted sub">{online ? `${app.transportName}${app.demo ? ` ${t("app.noDevice2")}` : ""}${app.bootloader ? `, Bootloader ${app.bootloader.version}` : ""}`
           : app.status === "offline" ? t("common.notConnected") : t("app.connecting")}</span></div>
     </div>
-    {#if app.chain.length > 1 && oneDevice && !isAndroid()}
-      <select class="chainsel" aria-label={t("app.chainDevice")} value={app.target} disabled={app.status !== "online" || app.exclusive}
-        onchange={(e) => selectDevice(Number(e.currentTarget.value))}>
-        {#each app.chain as c}<option value={c.n}>{t("app.chainEntry", { n: c.n, model: c.model || "?" })}</option>{/each}
-      </select>
-    {/if}
     {#if online && !app.bootloader && app.page !== "car"}<div class="live"><VuMeter /><MasterFader /></div>{/if}
     <div class="actions">
       {#if online}
@@ -257,12 +253,12 @@
     {:else if app.page === "delay"}<Delay />
     {:else if app.page === "mixer"}<Mixer />
     {:else if app.page === "filters"}<Filters />
-    {:else if app.page === "diagnose"}<Diagnose />
+    {:else if app.page === "diagnose"}{@render each(Diagnose)}
     {:else if app.page === "presets"}<Presets />
-    {:else if app.page === "modc"}<ModcPage />
-    {:else if app.page === "device"}<DevicePage />
-    {:else if app.page === "biquads"}<Biquads />
-    {:else if app.page === "sdcard"}<SdCard />
+    {:else if app.page === "modc"}{@render each(ModcPage)}
+    {:else if app.page === "device"}{@render each(DevicePage)}
+    {:else if app.page === "biquads"}{@render each(Biquads)}
+    {:else if app.page === "sdcard"}{@render each(SdCard)}
     {:else if app.page === "settings"}<Settings />
     {:else if app.page === "firmware"}<Firmware />
     {:else if app.page === "console"}<Console />
@@ -293,8 +289,8 @@
 {/if}
 
 <style>
+  .forge + .forge { margin-top: 1.8rem; }
   .simpick { display: inline-flex; gap: .4rem; align-items: center; }
-  .chainsel { font: inherit; font-size: .85rem; padding: .25rem .4rem; border-radius: 6px; border: 1px solid var(--line-strong); background: var(--panel); color: var(--fg); }
   .hist { font-size: 1.15rem; line-height: 1; padding: .3rem .45rem; }
   .lang { font-size: .75rem; font-weight: 650; letter-spacing: .04em; min-width: 2.2rem; }
   .shell { height: 100%; display: grid; grid-template: "side top" auto "side main" 1fr "side status" auto / 14.5rem minmax(0, 1fr); }
