@@ -1113,7 +1113,7 @@ function dropWrites() {
 }
 
 // --- values that change on their own (#13) ------------------------------------------------------
-// Only while online, visible and idle (never between the writes of a slider). The level meter is
+// Only while online, visible and idle (between the writes of a slider only the levels). The level meter is
 // read a few times per second, temperature, error counters and supply every few seconds.
 const VU_MS = 200;
 const STATUS_EVERY = 25;  // x VU_MS = 5 s
@@ -1143,28 +1143,34 @@ export function watchLevels(kind: "in" | "out" | "spdif"): () => void {
   return () => { if (!done) { done = true; levelUsers[kind]--; } };
 }
 
+/** While a control is dragged something is always being written. The levels go on, one read at a time and
+ *  less often (#99): a read takes the time of about one step of the fader. Everything else waits. */
+const DRAG_VU_MS = 300;
+let levelsAt = 0, dragTurn = 0;
 async function poll() {
-  const c = client;
-  if (!c || polling || app.status !== "online" || app.writing > 0 || app.exclusive || app.bootloader) return;
+  const c = client, dragging = app.writing > 0;
+  if (!c || polling || app.status !== "online" || (dragging && Date.now() - levelsAt < DRAG_VU_MS) || app.exclusive || app.bootloader) return;
   if (typeof document !== "undefined" && document.hidden) return;
-  tick++;
-  const regs: string[] = [];
+  if (!dragging) tick++;
+  let regs: string[] = [];
   if (app.device.vu !== null && levelUsers.in > 0) regs.push("system.vu");
   // output levels: the meter in the header shows their sum
   if (app.device.vuOut !== null && levelUsers.out > 0) regs.push("system.vu.out");
   // the level at the tap of the S/PDIF output (forge-dsp-firmware#91): its section in the device settings
   if (app.device.vuSpdif !== null && levelUsers.spdif > 0) regs.push("system.vu.spdif");
-  if (speedWatch && tick % 5 === 0) regs.push("system.kmh");
-  if (tick % STATUS_EVERY === 0) {
+  if (dragging) regs = regs.length ? [regs[dragTurn++ % regs.length]] : [];
+  else if (speedWatch && tick % 5 === 0) regs.push("system.kmh");
+  if (!dragging && tick % STATUS_EVERY === 0) {
     for (const r of STATUS_REGS) if (!r.port || isPort(app.device)) regs.push(r.reg);
     regs.push(...masterRegs());  // a rotary encoder or the IR remote may have moved it
   }
   if (!regs.length) return;
   polling = true;
+  levelsAt = Date.now();
   pollRegs = regs;
   try {
     for (const reg of regs) {
-      if (client !== c || app.writing > 0) break;
+      if (client !== c || (app.writing > 0 && !dragging)) break;
       for (const a of await c.get(reg)) applyAnswer(app.device, a);
     }
   } catch {
