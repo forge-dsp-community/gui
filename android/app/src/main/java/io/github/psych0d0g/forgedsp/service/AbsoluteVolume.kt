@@ -145,8 +145,10 @@ class AbsoluteVolume(private val ctx: Context, private val onIndex: (index: Int,
             // volume reached the Forge at all.
             val e = policyFull(attr, true)
             fullLevel = e == null
-            error = if (e == null) "" else "no full level ($e): Android attenuates as well"
-            android.util.Log.i("ForgeVol", "absolute on, index $index/$max, full level by app: $fullLevel ${error}")
+            // #67: refused for the app says nothing about the level: the ROM may have set it, which the app
+            // cannot read. Before, "Android attenuates as well" was shown although it did not.
+            error = if (e == null) "" else ctx.getString(io.github.psych0d0g.forgedsp.R.string.abs_level_by_rom)
+            android.util.Log.i("ForgeVol", "absolute on, index $index/$max, full level by app: $fullLevel ${e ?: ""}")
             true
         }.getOrElse { fail((it.cause ?: it).let { e -> e.message ?: e.toString() }) }
     }
@@ -165,13 +167,6 @@ class AbsoluteVolume(private val ctx: Context, private val onIndex: (index: Int,
             val cAttr = Class.forName("android.media.AudioDeviceAttributes")
             AudioManager::class.java.getMethod("setDeviceVolumeBehavior", cAttr, Int::class.javaPrimitiveType).invoke(am, attr, VARIABLE)
         }.onFailure { error = "reset: " + ((it.cause ?: it).message ?: it.toString()) }
-    }
-
-    /** the master changed on the Forge: the Android volume follows */
-    fun follow(index: Int) {
-        if (!active) return
-        val i = index.coerceIn(0, max)
-        if (am.getStreamVolume(AudioManager.STREAM_MUSIC) != i) runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, i, 0) }
     }
 
     private fun fail(e: String): Boolean { error = e; active = false; return false }

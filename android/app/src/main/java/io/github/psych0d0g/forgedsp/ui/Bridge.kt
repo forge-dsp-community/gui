@@ -6,6 +6,8 @@ import android.webkit.WebView
 import androidx.lifecycle.lifecycleScope
 import io.github.psych0d0g.forgedsp.service.AbsoluteVolume
 import io.github.psych0d0g.forgedsp.service.ForgeService
+import io.github.psych0d0g.forgedsp.R
+import io.github.psych0d0g.forgedsp.service.HeadUnit
 import io.github.psych0d0g.forgedsp.service.HostLink
 import io.github.psych0d0g.forgedsp.service.VolumeMode
 import io.github.psych0d0g.forgedsp.service.Settings
@@ -142,6 +144,10 @@ class Bridge(private val act: MainActivity, private val web: WebView) {
         o.put("host", s?.hostMode ?: HostLink.available(act))
         o.put("master", s?.master?.let { org.json.JSONArray(it) } ?: JSONObject.NULL)
         o.put("masterValue", s?.masterValue ?: JSONObject.NULL)
+        // #60: the volume coupling of the ROM: its state (null = none) and whether it sets the master
+        val rom = HeadUnit.volumeState(act)
+        o.put("romVolume", rom ?: JSONObject.NULL)
+        o.put("romControlsVolume", HeadUnit.controlsVolume(rom))
         // absolute volume (#31): only as a privileged system app
         o.put("absoluteAvailable", AbsoluteVolume.available(act))
         o.put("absoluteActive", s?.absolute?.active == true)
@@ -159,16 +165,30 @@ class Bridge(private val act: MainActivity, private val web: WebView) {
         return o.toString()
     }
 
+    /** #60: the mode the user was warned about */
+    private var warned: VolumeMode? = null
+    private var warnedAt = 0L
+
     @JavascriptInterface
     fun setSettings(json: String): String {
         val viaHost = svc?.hostMode ?: HostLink.available(act)
         val cur = (svc?.settings ?: Settings.load(act)).forTransport(viaHost)
-        val s = runCatching { Settings.fromJson(json, cur) }.getOrElse { return it.message ?: "bad settings" }
+        var s = runCatching { Settings.fromJson(json, cur) }.getOrElse { return it.message ?: "bad settings" }
         // gui#64: through the host service the volume is the ROM's (review H3)
         if (s.volumeMode != VolumeMode.OFF && viaHost)
             return "the volume is the system's here (host service)"
         if (s.volumeMode == VolumeMode.ABSOLUTE && cur.volumeMode != VolumeMode.ABSOLUTE && !AbsoluteVolume.available(act))
             return "absolute volume needs the app as a privileged system app"
+        // #60: the ROM sets the master: a warning first, the same mode chosen again switches it on all the same
+        if (s.volumeMode != VolumeMode.OFF && !s.forceVolume && HeadUnit.controlsVolume(HeadUnit.volumeState(act))) {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (warned != s.volumeMode || now - warnedAt > 60_000) {
+                warned = s.volumeMode; warnedAt = now
+                return act.getString(R.string.rom_volume_warning)
+            }
+            s = s.copy(forceVolume = true)
+        }
+        warned = null
         svc?.updateSettings(s) ?: Settings.save(act, s)
         // #49: the location permission only now, when GPS is switched on
         if (s.speedSource == SpeedSource.GPS && cur.speedSource != SpeedSource.GPS) web.post { act.askLocation() }

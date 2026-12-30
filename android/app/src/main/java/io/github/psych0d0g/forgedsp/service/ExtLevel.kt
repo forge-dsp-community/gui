@@ -163,14 +163,19 @@ class StepCoalescer(private val quietMs: Long = 250, private val maxMs: Long = 1
 /** the intent of another app, checked: a move of target by deltaDb, or why not */
 sealed class LevelRequest {
     data class Move(val target: String, val deltaDb: Double) : LevelRequest()
+    /** #60: the master as its raw value */
+    data class Master(val value: Int) : LevelRequest()
     data class Bad(val why: String) : LevelRequest()
 
     companion object {
+        const val TARGET_MASTER = "master"
+
         /** stepDb: extra step_db (signed dB); steps: extra steps (signed detents of the configured step);
          *  step_db wins. A move is at most 24 dB. */
-        fun parse(action: String?, target: String?, stepDb: Int?, steps: Int?, cfg: ExtLevelConfig): LevelRequest {
+        fun parse(action: String?, target: String?, stepDb: Int?, steps: Int?, cfg: ExtLevelConfig, value: Int? = null): LevelRequest {
             if (action != LevelReceiver.ACTION_ADJUST) return Bad("unknown action $action")
             val t = target?.trim()?.lowercase().orEmpty()
+            if (t == TARGET_MASTER) return if (value in 0..255) Master(value!!) else Bad("no value 0..255")
             if (t != ExtLevelConfig.TARGET_SUB) return Bad("unknown target '$t'")
             val d = when {
                 stepDb != null -> stepDb.toDouble()

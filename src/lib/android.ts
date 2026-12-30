@@ -141,6 +141,8 @@ export interface GpsFeed { state: "OFF" | "NO_PERMISSION" | "DENIED" | "DISABLED
 export interface AndroidSettings {
   volumeMode: VolumeMode;
   rangeDb: number;
+  /** upper limit of the volume modes in dB, -60..0, 0 = none (#57); missing with older apps */
+  maxDb?: number;
   stepDb: number;
   autostart: boolean;
   /** gui#64: through the host service of the ROM: volume and external levels are the system's (read only) */

@@ -42,4 +42,29 @@ class VolumeModesTest {
         assertEquals(0, VolumeControl.fixedStep(masterValue(-59.5), -1, 1.0, range))
         assertEquals(masterValue(-59.0), VolumeControl.fixedStep(0, 1, 1.0, range))
     }
+
+    // #76: master -20 -> -50 dB in the GUI, Android's index still at 20 of 30; before, a key up set -18 dB
+    @Test fun keyAfterAGuiChangeStepsFromTheMaster() {
+        assertEquals(masterValue(-18.0), VolumeControl.indexValue(21, mx, range))
+        assertEquals(6, VolumeControl.rebase(21, 20, masterValue(-50.0), mx, range))
+        assertEquals(4, VolumeControl.rebase(19, 20, masterValue(-50.0), mx, range))
+        // the master turned up in the GUI: no drop to the old index
+        assertEquals(26, VolumeControl.rebase(11, 10, masterValue(-10.0), mx, range))
+        // the slider dragged: never beyond where it was dragged to
+        assertEquals(25, VolumeControl.rebase(25, 5, masterValue(-30.0), mx, range))
+        assertEquals(4, VolumeControl.rebase(5, 20, masterValue(-50.0), mx, range))
+        assertEquals(0, VolumeControl.rebase(0, 20, masterValue(-50.0), mx, range))
+        assertEquals(1, VolumeControl.rebase(21, 20, 0, mx, range))
+    }
+
+    @Test fun rebaseMovesInTheDirectionOfTheKeyAndNeverFar() {
+        for (range in listOf(20, 25, 60, 100)) for (mx in listOf(15, 30)) for (m in 1..255) for (was in 1 until mx) {
+            if (masterDb(m) <= -range) continue
+            val up = VolumeControl.indexValue(VolumeControl.rebase(was + 1, was, m, mx, range), mx, range)
+            val down = VolumeControl.indexValue(VolumeControl.rebase(was - 1, was, m, mx, range), mx, range)
+            val step = 2.0 * range / mx
+            assertTrue("range=$range mx=$mx m=$m was=$was up=$up", up >= m && up - m <= 1.5 * step + 2)
+            assertTrue("range=$range mx=$mx m=$m was=$was down=$down", down <= m && (down == 0 || m - down <= 1.5 * step + 2))
+        }
+    }
 }

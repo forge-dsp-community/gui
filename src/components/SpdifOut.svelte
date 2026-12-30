@@ -4,7 +4,7 @@
   // instead of scanning the inputs.
   import { i18n, t } from "../lib/i18n/index.svelte";
   import { app, setDigitalOnly, view, watchLevels, writeOnce } from "../lib/app.svelte";
-  import { vuToDb } from "../lib/device";
+  import { secondCt7302, vuToDb } from "../lib/device";
 
   const d = $derived(app.device);
   // a port firmware before 2.7 does not know system.spdif.out: section shown, choice locked
@@ -29,6 +29,16 @@
   const lvl = (raw: number) => { const db = vuToDb(raw); return db <= -120 ? "−∞" : `${db.toFixed(0).replace("-", "−")} dB`; };
   const pct = (raw: number) => `${Math.max(0, Math.min(100, ((vuToDb(raw) + 80) / 80) * 100))}%`;
 
+  // forge-dsp-firmware#95: the scan of the second CT7302; without that chip there is nothing to hold
+  let holdErr = $state("");
+  async function setHold(on: boolean) {
+    if (busy) return;
+    busy = true;
+    holdErr = await writeOnce("system.spdif.hold", on ? 1 : 0);
+    if (!holdErr) d.spdifHold = on ? 1 : 0;
+    busy = false;
+  }
+
   async function set(v: number) {
     if (busy || !known || d.spdifOut === v) return;
     busy = true;
@@ -50,6 +60,14 @@
       <span><strong>{t("spdif.dsp")}</strong><small class="muted">{t("spdif.dspHint")}</small></span></label>
   </div>
   {#if err}<p class="small errtxt">{t("spdif.refused", { err })}</p>{/if}
+  {#if d.spdifOut === 0 && d.spdifHold !== null && secondCt7302(d)}
+    <label class="row" data-testid="spdif-hold">
+      <span><strong>{t("spdif.hold")}</strong><small class="muted">{t("spdif.holdHint")}</small></span>
+      <input type="checkbox" class="toggle" checked={d.spdifHold === 1} disabled={busy}
+        onchange={async (e) => { const el = e.currentTarget; await setHold(el.checked); el.checked = d.spdifHold === 1; }} />
+    </label>
+    {#if holdErr}<p class="small errtxt">{holdErr}</p>{/if}
+  {/if}
   {#if d.spdifOut === 1}
     <ul class="small notes">
       <li>{t("spdif.hwJumper")}</li>

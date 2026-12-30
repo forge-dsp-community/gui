@@ -15,7 +15,7 @@
   const numOf = (e: Event) => Number((e.currentTarget as HTMLInputElement).value.replace(",", "."));
   function setByte(f: Extract<Field, { kind: "byte" }>, e: Event) {
     const v = numOf(e);
-    if (!Number.isNaN(v)) change((b) => (b[f.of][f.i - 1] = Math.max(0, Math.min(255, Math.round(v / (f.mul ?? 1))))));
+    if (!Number.isNaN(v)) change((b) => (b[f.of][f.i - 1] = Math.max(0, Math.min(255, Math.round(Math.min(v, f.max ?? Infinity) / (f.mul ?? 1))))));
     (e.currentTarget as HTMLInputElement).value = dec(m[f.of][f.i - 1] * (f.mul ?? 1));
   }
   function setWord(f: Extract<Field, { kind: "word" }>, e: Event) {

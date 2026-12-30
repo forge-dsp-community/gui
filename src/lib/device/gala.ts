@@ -1,11 +1,15 @@
 // GALA (forge-dsp-firmware#71): speed-dependent volume and loudness, MODC type 110. The fields with
 // the defaults of the firmware (src/modc.c modc_gala, src/gala.c), and the boost at a speed.
-import type { Modc } from "./model";
+import { GALA_BOOST_MAX, GALA_RAMP_MAX } from "./limits";
+import { portAtLeast, type DeviceState, type Modc } from "./model";
 import { wordGet } from "./modc";
 
 export const GALA_TYPE = 110;
 /** system.kmh: source when no GALA block is on */
 export const GALA_NONE = 255;
+
+/** the device has these limits; before 2.13.0 larger values act as they are set */
+export const galaLimited = (s: DeviceState) => portAtLeast(s, 2, 13);
 
 export interface GalaParams {
   /** outputs (bit 0 = output 1) */
@@ -27,13 +31,15 @@ export interface GalaParams {
   timeout: number;
 }
 
-export function galaParams(m: Modc): GalaParams {
+/** the fields of the block as the firmware takes them; limited: with its fixed limits (galaLimited) */
+export function galaParams(m: Modc, limited = true): GalaParams {
   const or = (v: number, d: number) => v || d;
+  const cap = (v: number, max: number) => (limited ? Math.min(v, max) : v);
   return {
     outs: m.flags[0], sums: (m.sets[3] ?? 0) & 3, source: m.flags[1], start: m.flags[2],
-    volSlope: or(m.events[0], 10) / 10, volMax: or(m.flags[3], 12) / 2,
-    bassSlope: m.events[1] / 10, bassMax: or(m.events[2], 12) / 2,
-    ramp: or(m.events[3], 10) / 10,
+    volSlope: or(m.events[0], 10) / 10, volMax: cap(or(m.flags[3], 12) / 2, GALA_BOOST_MAX),
+    bassSlope: m.events[1] / 10, bassMax: cap(or(m.events[2], 12) / 2, GALA_BOOST_MAX),
+    ramp: cap(or(m.events[3], 10) / 10, GALA_RAMP_MAX),
     pulses: or(wordGet(m.sets, 1), 4000), timeout: or(m.sets[2], 30) / 10,
   };
 }

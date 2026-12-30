@@ -3,6 +3,8 @@
 //!  - serial ports (WebKit on macOS/Linux has no Web Serial): list, open, write, read as a stream
 //!  - the native "save as" dialog and writing the chosen file (save_file, the page names no path)
 //!  - HTTP GET to GitHub for the firmware releases (no CORS in the app), GitHub hosts only
+//!
+//! One instance only (#43): a second start would find the serial port busy.
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -10,7 +12,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use tauri::ipc::Channel;
-use tauri::State;
+use tauri::{Manager, State};
 
 #[derive(Serialize)]
 struct PortInfo {
@@ -143,28 +145,86 @@ fn save_file(app: tauri::AppHandle, name: String, title: String, data: Vec<u8>) 
     Ok(true)
 }
 
+/// where a request may start
 const GITHUB: [&str; 2] = ["https://api.github.com/", "https://github.com/"];
+/// where GitHub may redirect to: release files come from its own file hosts
+const GITHUB_FILES: [&str; 2] = ["https://objects.githubusercontent.com/", "https://release-assets.githubusercontent.com/"];
+const MAX_REDIRECTS: usize = 5;
 
-/// GET from GitHub (release list and release files; redirects to GitHub's file hosts are followed).
+/// The URL a redirect leads to, if it stays with GitHub over https. A `location` without a host
+/// ("/path") stays on the host of `from`.
+fn redirect_target(from: &str, location: &str) -> Result<String, String> {
+    let url = match location.strip_prefix('/') {
+        Some(path) if !path.starts_with('/') => {
+            let host = GITHUB.iter().chain(&GITHUB_FILES).find(|p| from.starts_with(**p));
+            format!("{}{path}", host.ok_or_else(|| format!("not allowed: {from}"))?)
+        }
+        _ => location.to_string(),
+    };
+    if GITHUB.iter().chain(&GITHUB_FILES).any(|p| url.starts_with(p)) {
+        Ok(url)
+    } else {
+        Err(format!("redirect not allowed: {url}"))
+    }
+}
+
+/// GET from GitHub (release list and release files). Redirects are followed by hand, so that each
+/// step is checked, not only the first URL (#43).
 #[tauri::command(async)]
 fn http_get(url: String) -> Result<Vec<u8>, String> {
     if !GITHUB.iter().any(|p| url.starts_with(p)) {
         return Err(format!("not allowed: {url}"));
     }
-    let mut r = ureq::get(&url)
-        .header("User-Agent", "forge-dsp-desktop")
-        .header("Accept", if url.contains("api.github.com") { "application/vnd.github+json" } else { "application/octet-stream" })
-        .call()
-        .map_err(|e| format!("{url}: {e}"))?;
-    r.body_mut().with_config().limit(16 * 1024 * 1024).read_to_vec().map_err(|e| e.to_string())
+    let agent: ureq::Agent = ureq::Agent::config_builder().max_redirects(0).max_redirects_will_error(false).build().into();
+    let mut at = url;
+    for _ in 0..=MAX_REDIRECTS {
+        let mut r = agent
+            .get(&at)
+            .header("User-Agent", "forge-dsp-desktop")
+            .header("Accept", if at.starts_with(GITHUB[0]) { "application/vnd.github+json" } else { "application/octet-stream" })
+            .call()
+            .map_err(|e| format!("{at}: {e}"))?;
+        if r.status().is_redirection() {
+            let location = r.headers().get("location").and_then(|v| v.to_str().ok()).ok_or_else(|| format!("{at}: redirect without location"))?;
+            at = redirect_target(&at, location)?;
+            continue;
+        }
+        return r.body_mut().with_config().limit(16 * 1024 * 1024).read_to_vec().map_err(|e| e.to_string());
+    }
+    Err(format!("{at}: too many redirects"))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // first plugin: a second start ends here and brings the running window to the front
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .manage(Serial::default())
         .invoke_handler(tauri::generate_handler![serial_ports, serial_open, serial_set_baud, serial_write, serial_close, save_file, http_get])
         .run(tauri::generate_context!())
         .expect("error while running the app");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redirects_stay_with_github() {
+        let from = "https://github.com/o/r/releases/download/v1/a.hex";
+        for ok in ["https://release-assets.githubusercontent.com/x?sig=1", "https://objects.githubusercontent.com/x", "https://api.github.com/repositories/1/releases"] {
+            assert_eq!(redirect_target(from, ok).unwrap(), ok);
+        }
+        assert_eq!(redirect_target(from, "/o/r2/x").unwrap(), "https://github.com/o/r2/x");
+        for bad in ["http://github.com/x", "https://github.com.example.org/x", "https://github.com@example.org/x", "//example.org/x", "https://example.org/x", "x"] {
+            assert!(redirect_target(from, bad).is_err(), "{bad}");
+        }
+    }
 }

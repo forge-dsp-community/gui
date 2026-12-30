@@ -28,6 +28,12 @@
     s = androidSettings();
   }
   const num = (e: Event) => Number((e.currentTarget as HTMLInputElement).value.replace(",", "."));
+  /** "10" means -10: without its sign it would read as no limit. The same goes for an empty or unreadable field. */
+  function limit(e: Event) {
+    const el = e.currentTarget as HTMLInputElement, v = Math.round(Math.abs(Number(el.value.trim().replace(",", ".").replace("−", "-"))));
+    if (el.value.trim() !== "" && Number.isFinite(v)) put({ maxDb: v === 0 ? 0 : -Math.min(60, v) });
+    el.value = String(s?.maxDb ?? 0);
+  }
   const STATUS: Record<string, string> = { ONLINE: tk("android.stOnline"), CONNECTING: tk("android.stConnecting"), SEARCHING: tk("android.stSearching"),
     NO_PERMISSION: tk("android.stNoPermission"), NO_ANSWER: tk("android.stNoAnswer"), STOPPED: tk("android.stStopped") };
 </script>
@@ -61,6 +67,11 @@
         <label class="fld"><span>{t("android.range")}</span>
           <span class="unit"><input class="num short" value={s.rangeDb} inputmode="numeric" onchange={(e) => put({ rangeDb: num(e) })} /><i>dB</i>
             <em>{t("android.rangeHint")}</em></span></label>
+        {#if s.maxDb !== undefined}
+          <label class="fld"><span>{t("android.max")}</span>
+            <span class="unit"><input class="num short" value={s.maxDb} onchange={limit} /><i>dB</i>
+              <em>{t("android.maxHint")}</em></span></label>
+        {/if}
         {#if s.volumeMode !== "MIRROR" && s.volumeMode !== "ABSOLUTE"}
           <label class="fld"><span>{t("android.step")}</span>
             <span class="unit"><input class="num short" value={String(s.stepDb).replace(".", ",")} inputmode="decimal" onchange={(e) => put({ stepDb: num(e) })} /><i>dB</i>

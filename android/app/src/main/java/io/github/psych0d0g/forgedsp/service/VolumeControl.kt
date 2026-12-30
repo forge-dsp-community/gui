@@ -48,12 +48,19 @@ class VolumeControl(private val svc: ForgeService) {
     }
 
     init {
-        // a full level on the USB output left by an earlier process goes back to the index
-        AbsoluteVolume.clearPolicy(am)
+        // a full level on the USB output left by an earlier process goes back to the index; not if it may be
+        // the one of the ROM's own volume coupling (#60)
+        if (!HeadUnit.controlsVolume(HeadUnit.volumeState(svc))) AbsoluteVolume.clearPolicy(am)
     }
 
     private val max get() = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
     private val index get() = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+
+    /** the master was changed by others (GUI, the Forge) and is not where Android's index says (#76) */
+    private var foreign = false
+    private var followedAt = 0L
+    private val follow = Runnable { followMaster() }
+    private fun now() = android.os.SystemClock.elapsedRealtime()
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
@@ -69,6 +76,7 @@ class VolumeControl(private val svc: ForgeService) {
 
     fun apply(new: Settings) {
         val was = mode
+        val range = s.rangeDb
         s = new
         mode = new.volumeMode
         if (was != mode) {
@@ -83,6 +91,8 @@ class VolumeControl(private val svc: ForgeService) {
             session = null
             if (was == VolumeMode.ABSOLUTE) { absolute.disable(); am.unregisterAudioDeviceCallback(devices); coupled = null }
             last = -1
+            foreign = false
+            main.removeCallbacks(follow)
             when (mode) {
                 VolumeMode.OFF -> {}
                 VolumeMode.ABSOLUTE -> am.registerAudioDeviceCallback(devices, main)
@@ -90,6 +100,8 @@ class VolumeControl(private val svc: ForgeService) {
                 VolumeMode.REMOTE -> main.post { startSession() }
             }
         }
+        // #73: another range: the same index is another master, so the index follows the master
+        else if (range != s.rangeDb && mode == VolumeMode.ABSOLUTE) svc.masterValue?.let { onMaster(it) }
         applied = true
         onConnected()
     }
@@ -110,9 +122,61 @@ class VolumeControl(private val svc: ForgeService) {
     /** the Forge does not answer (any more): no absolute volume without control, at once */
     fun onOffline() = absolute.disable()
 
-    /** the master changed on the Forge (GUI, other apps, the Forge itself) */
+    /**
+     * The master as others set it (GUI, other apps, the Forge itself). MIRROR and ABSOLUTE take the master
+     * from Android's index, which does not know of it: a key up after the GUI had turned the master down
+     * jumped up to the old volume (#76). From here on index changes count as steps from the master
+     * ([rebase]); the index itself follows once the fader rests.
+     */
     fun onMaster(value: Int) = main.post {
-        if (mode == VolumeMode.ABSOLUTE && absolute.active) { coupled = value; absolute.follow(toIndex(value, absolute.max)) }
+        when {
+            mode == VolumeMode.ABSOLUTE && absolute.active -> coupled = value
+            mode == VolumeMode.MIRROR && last >= 0 -> {}
+            else -> return@post
+        }
+        main.removeCallbacks(follow)
+        foreign = value != out(last, max)
+        if (foreign) main.postDelayed(follow, FOLLOW_MS)
+    }
+
+    private fun followMaster() {
+        val m = svc.masterValue ?: return
+        if (!foreign) return
+        val i = toIndex(m, max)
+        when (mode) {
+            VolumeMode.ABSOLUTE -> if (absolute.active) moveIndex(i)
+            // Android attenuates by the index as well: only down, going up would add to the GUI's change
+            VolumeMode.MIRROR -> if (i < last) moveIndex(i)
+            else -> {}
+        }
+    }
+
+    /** our own change of the index; it comes back as an event that reads index == last and is ignored */
+    private fun moveIndex(i: Int) {
+        last = i
+        followedAt = now()
+        setIndex(i, "follow the master")
+    }
+
+    /** the master of an index as it goes out */
+    private fun out(i: Int, mx: Int) = minOf(indexValue(i, mx, s.rangeDb), masterValue(s.maxDb.toDouble()))
+    private fun write(v: Int) = svc.setMaster(minOf(v, masterValue(s.maxDb.toDouble())))
+
+    /** MIRROR, ABSOLUTE: Android's index changed (not by us) */
+    private fun indexMoved(i: Int, mx: Int) {
+        val was = last
+        last = i
+        main.removeCallbacks(follow)
+        var v = out(i, mx)
+        val m = svc.masterGoal
+        if (foreign && was >= 0 && m != null) {
+            val t = rebase(i, was, m, mx, s.rangeDb)
+            v = out(t, mx)
+            if (t == i || t < i || mode == VolumeMode.ABSOLUTE) { foreign = false; if (t != i) moveIndex(t) }
+        }
+        log("$mode: index $was -> $i/$mx, master $m -> $v")
+        if (absolute.active) coupled = v
+        svc.setMaster(v)
     }
 
     /** master value while absolute was last on (this process): the Forge kept it, Android was at full level */
@@ -133,17 +197,21 @@ class VolumeControl(private val svc: ForgeService) {
         val m = svc.masterValue ?: return
         val mx = absolute.max
         val i = index.coerceIn(0, mx)
-        val target = startValue(m, coupled, svc.masterInit, switched, i, mx, s.rangeDb) {
+        val target = minOf(masterValue(s.maxDb.toDouble()), startValue(m, coupled, svc.masterInit, switched, i, mx, s.rangeDb) {
             val out = AbsoluteVolume.usbOutput(am)?.type ?: AudioDeviceInfo.TYPE_USB_HEADSET
             runCatching { am.getStreamVolumeDb(AudioManager.STREAM_MUSIC, i, out) }.getOrNull()
-        }
+        })
         android.util.Log.i("ForgeVol", "absolute: master $m init ${svc.masterInit} index $i/$mx switched $switched -> $target")
         starting = true
         if (m != target) svc.setMaster(target)
         whenMaster(target, 40) { ok ->
             starting = false
             if (!ok || mode != VolumeMode.ABSOLUTE || svc.status != ForgeService.Status.ONLINE) return@whenMaster
-            if (absolute.enable(toIndex(target, mx))) { coupled = svc.masterValue; switched = false }
+            val start = toIndex(target, mx)
+            last = start
+            followedAt = now()
+            foreign = target != out(start, mx)
+            if (absolute.enable(start)) { coupled = svc.masterValue; switched = false }
             android.util.Log.i("ForgeVol", "absolute ${absolute.active} ${absolute.error}")
             svc.stateChanged()
         }
@@ -156,13 +224,12 @@ class VolumeControl(private val svc: ForgeService) {
         else main.postDelayed({ whenMaster(v, tries - 1, then) }, 50)
     }
 
-    private fun indexValue(i: Int, mx: Int): Int = indexValue(i, mx, s.rangeDb)
-
     /** index of the Android volume -> master, as MIRROR: index/max over rangeDb, 0 = muted */
     private fun fromIndex(i: Int, mx: Int) {
-        val v = indexValue(i, mx)
-        if (absolute.active) coupled = v
-        svc.setMaster(v)
+        if (!absolute.active || i == last) return
+        // a key pressed just before we moved the index: Android has our index already
+        if (now() - followedAt < 500 && i != index) return
+        indexMoved(i, mx)
     }
 
     private fun toIndex(value: Int, mx: Int): Int {
@@ -199,7 +266,7 @@ class VolumeControl(private val svc: ForgeService) {
     private fun changed() {
         val i = index
         if (i == last) return
-        val m = svc.masterValue
+        val m = svc.masterGoal
         when (mode) {
             VolumeMode.MIRROR -> {
                 // master unknown (not connected, block not read): nothing, the connect syncs again
@@ -208,13 +275,11 @@ class VolumeControl(private val svc: ForgeService) {
                     // first sync (switch, connect): never louder; a higher Android index follows the master
                     val (v, idx) = mirrorSync(i, max, m, s.rangeDb)
                     if (idx != null) { log("mirror: sync index $i -> $idx (master $m)"); last = idx; setIndex(idx, "mirror sync") }
-                    else { log("mirror: sync master $m -> $v (index $i)"); last = i; if (v != m) svc.setMaster(v) }
+                    else { log("mirror: sync master $m -> $v (index $i)"); last = i; if (v != m) write(v) }
+                    foreign = idx != null
                     return
                 }
-                last = i
-                val v = indexValue(i, max, s.rangeDb)
-                log("mirror: index $i/$max -> master $v")
-                svc.setMaster(v)
+                indexMoved(i, max)
             }
             VolumeMode.MIRROR_FIXED -> {
                 val delta = if (last < 0) 0 else i - last
@@ -225,7 +290,7 @@ class VolumeControl(private val svc: ForgeService) {
                         val v = fixedStep(m, delta, s.stepDb, s.rangeDb)
                         virtualDb = if (v == 0) -s.rangeDb.toDouble() else masterDb(v)
                         log("mirror fixed: step $delta, master $m -> $v")
-                        svc.setMaster(v)
+                        write(v)
                     }
                 }
                 park()
@@ -253,7 +318,7 @@ class VolumeControl(private val svc: ForgeService) {
             override fun onSetVolumeTo(volume: Int) = set(volume)
             override fun onAdjustVolume(direction: Int) {
                 // from the master as the Forge has it now (GUI or other apps may have changed it)
-                val m = svc.masterValue ?: run { log("remote: key $direction, master unknown, ignored"); return }
+                val m = svc.masterGoal ?: run { log("remote: key $direction, master unknown, ignored"); return }
                 set(remoteStep(m) + direction * (s.stepDb * 2).roundToInt().coerceAtLeast(1))
             }
             private fun set(v: Int) {
@@ -262,7 +327,7 @@ class VolumeControl(private val svc: ForgeService) {
                 currentVolume = x
                 val value = if (x == 0) 0 else masterValue(x / 2.0 - s.rangeDb)
                 log("remote: step $x/$n -> master $value")
-                svc.setMaster(value)
+                write(value)
             }
         }
         val ms = session ?: MediaSession(svc, "ForgeDSP").also { session = it }
@@ -276,6 +341,7 @@ class VolumeControl(private val svc: ForgeService) {
     }
 
     fun stop() {
+        main.removeCallbacks(follow)
         absolute.disable()
         runCatching { am.unregisterAudioDeviceCallback(devices) }
         stopListening()
@@ -285,6 +351,27 @@ class VolumeControl(private val svc: ForgeService) {
 
     companion object {
         private const val TAG = "ForgeVol"
+        /** the fader in the GUI rests: Android's index follows (#76) */
+        private const val FOLLOW_MS = 400L
+
+        /**
+         * #76: Android's index went from was to i while the master m belongs to another index: the index the
+         * step really means. As many steps from the master; never further than to i itself (the volume slider
+         * dragged there), but at least one step in the direction of the change. 0 = muted.
+         */
+        fun rebase(i: Int, was: Int, m: Int, mx: Int, rangeDb: Int): Int {
+            if (i <= 0) return 0
+            val pos = if (m == 0) 0.0 else mx * (1.0 + masterDb(m).coerceAtLeast(-rangeDb.toDouble()) / rangeDb)
+            // a master of an index is rounded to 0.5 dB
+            val eps = mx * 0.25 / rangeDb + 1e-6
+            return if (i > was) {
+                val base = kotlin.math.floor(pos + eps).toInt()
+                minOf(base + (i - was), maxOf(i, base + 1)).coerceIn(1, mx)
+            } else {
+                val base = kotlin.math.ceil(pos - eps).toInt()
+                maxOf(base - (was - i), minOf(i, base - 1)).coerceIn(0, mx)
+            }
+        }
 
         /**
          * MIRROR, first sync (switch, connect): (master, null) = master from Android's index i, only if

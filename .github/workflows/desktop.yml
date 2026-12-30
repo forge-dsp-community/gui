@@ -1,5 +1,6 @@
 # Desktop app (Tauri, src-tauri/): Windows (msi, portable exe), macOS (universal dmg),
-# Linux (deb, rpm, AppImage, Flatpak). Tag v*: files to the GitHub release; "Run workflow": artifacts only.
+# Linux (deb, rpm, AppImage, Flatpak). Tag v*: files to the GitHub release, once all checks of
+# ci.yml have passed (#56); "Run workflow": artifacts only.
 name: desktop
 on:
   push:
@@ -8,9 +9,14 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  # the same gate as in android.yml: this workflow may create the release as well
+  checks:
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/ci.yml
+
   app:
     strategy:
       fail-fast: false
@@ -24,8 +30,8 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 26
           cache: npm
@@ -44,7 +50,7 @@ jobs:
       - run: npm ci
       - name: Build
         run: |
-          if [[ "$RUNNER_OS" == macOS ]]; then npx tauri build --target universal-apple-darwin; else npx tauri build; fi
+          if [[ "$RUNNER_OS" == macOS ]]; then npx tauri build --target universal-apple-darwin -- --locked; else npx tauri build -- --locked; fi
       - name: Collect
         run: |
           mkdir -p out
@@ -72,22 +78,24 @@ jobs:
           flatpak build-bundle fp-repo "out/forge-dsp-$V-linux-x86_64.flatpak" io.github.psych0d0g.forgedsp \
             --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
           ls -la out
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: app-${{ runner.os }}
           path: out/*
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: app
+    if: startsWith(github.ref, 'refs/tags/v')   # no always()/failure() here: they would lift the gate of needs
+    needs: [checks, app]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     # #38: shares the group with the apk job of android.yml, SHA256SUMS is read, merged and written in turn
     concurrency:
       group: release-${{ github.ref_name }}
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4   # release notes from docs/releases
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4; release notes from docs/releases
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: out
           pattern: app-*
@@ -102,7 +110,7 @@ jobs:
           [ -f "$GITHUB_WORKSPACE/docs/releases/$v.md" ] && notes=(--notes-file "$GITHUB_WORKSPACE/docs/releases/$v.md")
           gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Forge DSP GUI $v" "${notes[@]}"
-          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber *
+          "$GITHUB_WORKSPACE/scripts/release-upload.sh" "$GITHUB_REF_NAME" *
           # SHA256SUMS together with the APK of the android workflow: its lines stay, ours are replaced
           sha256sum * > "$RUNNER_TEMP/own"
           gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" -p SHA256SUMS -O "$RUNNER_TEMP/old" 2>/dev/null || : > "$RUNNER_TEMP/old"
