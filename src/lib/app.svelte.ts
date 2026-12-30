@@ -1173,6 +1173,8 @@ interface Slot {
   next?: Value;
   /** the value sent last while the slot exists; undefined: unknown (failed, or the device may have changed) */
   sent?: string;
+  /** how far the last value was from the one before (#99) */
+  step?: number;
   /** requests without an answer yet */
   open: number;
   /** the last value did not arrive: read back what the device has */
@@ -1199,6 +1201,7 @@ export function write(reg: string, value: Value, dev = app.target) {
 function sendNext(key: string, s: Slot) {
   const v = s.next!, text = JSON.stringify(v);
   s.next = undefined;
+  s.step = s.sent === undefined ? 0 : Math.abs(Number(v) - Number(s.sent));
   s.sent = text;
   s.failed = false;
   s.open++;
@@ -1265,7 +1268,7 @@ function dropWrites() {
 }
 
 // --- values that change on their own (#13) ------------------------------------------------------
-// Only while online, visible and idle (never between the writes of a slider). The level meter is
+// Only while online, visible and idle (between the writes of a slider only the levels). The level meter is
 // read a few times per second, temperature, error counters and supply every few seconds.
 const VU_MS = 200;
 const STATUS_EVERY = 25;  // x VU_MS = 5 s
@@ -1296,12 +1299,21 @@ export function watchLevels(what: "in" | "out" | "spdif", dev = app.target): () 
   return () => { if (!done) { done = true; levelUsers[kind]--; } };
 }
 
+/** While a control is dragged something is always being written. The levels go on, one read at a time and
+ *  less often (#99): a read takes the time of about one step of the fader. Everything else waits. */
+const DRAG_VU_MS = 300;
+/** The S/PDIF level takes the Forge longest: each read shows as a coarser step, so in a quick pull, more than 1 dB
+ *  (2 counts) from one value to the next, the levels are read only about once a second. A pull of 4 s is slower than
+ *  that often enough to be read every 0.4 s; its steps were 2.5 dB at most on the device. */
+const DRAG_VU_SPDIF_MS = 1000;
+const dragVuMs = () => ([...slots.values()].some((s) => s.reg.startsWith("gain.spdif.") && (s.step ?? 0) > 2) ? DRAG_VU_SPDIF_MS : DRAG_VU_MS);
+let levelsAt = 0, dragTurn = 0;
 async function poll() {
-  const c = client;
-  if (!c || polling || app.status !== "online" || app.writing > 0 || app.exclusive || app.bootloader) return;
+  const c = client, dragging = app.writing > 0;
+  if (!c || polling || app.status !== "online" || (dragging && Date.now() - levelsAt < dragVuMs()) || app.exclusive || app.bootloader) return;
   if (typeof document !== "undefined" && document.hidden) return;
-  tick++;
-  const jobs: { dev: number; reg: string; status?: boolean }[] = [];
+  if (!dragging) tick++;
+  let jobs: { dev: number; reg: string; status?: boolean }[] = [];
   for (const dev of allDevices()) {
     const d = app.devices[dev], add = (reg: string, status = false) => jobs.push({ dev, reg, status }), users = (k: string) => levelUsers[`${k} ${dev}`] > 0;
     if (d.vu !== null && users("in")) add("system.vu");
@@ -1309,6 +1321,7 @@ async function poll() {
     if (d.vuOut !== null && users("out")) add("system.vu.out");
     // the level at the tap of the S/PDIF output (forge-dsp-firmware#91): its section in the device settings
     if (d.vuSpdif !== null && users("spdif")) add("system.vu.spdif");
+    if (dragging) continue;
     if (speedWatch.has(dev) && tick % 5 === 0) add("system.kmh");
     if (tick % STATUS_EVERY === 0) {
       for (const r of STATUS_REGS) if (!r.port || isPort(d)) add(r.reg, true);
@@ -1316,12 +1329,14 @@ async function poll() {
     }
   }
   if (!jobs.length) return;
+  if (dragging) jobs = [jobs[dragTurn++ % jobs.length]];
   polling = true;
+  levelsAt = Date.now();
   pollRegs = jobs.map((j) => j.reg);
   const quiet = new Set<number>();   // no answer in this round: not asked again in it, each costs the full wait
   try {
     for (const { dev, reg, status } of jobs) {
-      if (client !== c || app.writing > 0 || app.exclusive) break;
+      if (client !== c || (app.writing > 0 && !dragging) || app.exclusive) break;
       const d = app.devices[dev];
       // those behind a Forge that does not answer cannot be reached; one that restarts is waited for
       if (!d || [...quiet, ...restarting].some((n) => n <= dev)) continue;
