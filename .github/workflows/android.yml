@@ -1,5 +1,5 @@
 # Android app (android/, #29): the web GUI in a WebView with a USB bridge, for head units.
-# Push: APK as artifact; tag v*: APK to the GitHub release, once all checks of ci.yml have passed (#56:
+# Push: debug-signed APK as artifact ("Run workflow": release-signed); tag v*: APK to the GitHub release, once all checks of ci.yml have passed (#56:
 # the app offers the latest release as an update). The runner image brings the Android SDK.
 name: android
 on:
@@ -20,27 +20,28 @@ jobs:
   apk:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0   # tags for the version
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 26
           cache: npm
       - run: npm ci
       - run: npm run build
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           gradle-version: 8.10.2
       - name: APK
         env:
-          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          # the release key only for a tag and for "Run workflow"; a push to a branch is debug-signed (#57)
+          KEYSTORE: ${{ (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && secrets.ANDROID_KEYSTORE || '' }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+          ANDROID_KEY_ALIAS: ${{ (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && secrets.ANDROID_KEY_ALIAS || '' }}
         run: |
           # version from the last tag: v1.2.0 -> 1.2.0, 5 commits later -> 1.2.0-5-gabc1234
           d=$(git describe --tags --match 'v[0-9]*.[0-9]*.[0-9]*' --long 2>/dev/null || echo "v0.0.0-$(git rev-list --count HEAD)-g${GITHUB_SHA::7}")
@@ -57,7 +58,7 @@ jobs:
           elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             echo "::error::no release key (secret ANDROID_KEYSTORE): a release must not carry a debug-signed APK"; exit 1
           else
-            echo "::warning::no release key: debug-signed"
+            echo "::notice::debug-signed (branch build or no release key)"
           fi
           echo "version $v, code $code"
           gradle -p android assembleRelease -PversionName="$v" -PversionCode="$code"
@@ -67,11 +68,11 @@ jobs:
           gradle -p android assembleDebug -PversionName="$v-debug" -PversionCode="$code"
           mkdir -p out-debug
           cp android/app/build/outputs/apk/debug/*.apk "out-debug/forge-dsp-$v-android-debug.apk"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: android
           path: out/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: android-debug
           path: out-debug/
@@ -87,8 +88,8 @@ jobs:
       group: release-${{ github.ref_name }}
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4   # release notes from docs/releases
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4; release notes from docs/releases
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: android
           path: out
@@ -104,7 +105,7 @@ jobs:
           pre=(); [[ "$v" == *-* ]] && pre=(--prerelease)
           # the desktop workflow may create it at the same time
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Forge DSP GUI $v" "${pre[@]}" "${notes[@]}" || gh release view "$GITHUB_REF_NAME" >/dev/null
-          gh release upload "$GITHUB_REF_NAME" --clobber out/*.apk
+          scripts/release-upload.sh "$GITHUB_REF_NAME" out/*.apk
           # the APK into SHA256SUMS (the desktop workflow writes the rest; the app checks against it)
           (cd out && sha256sum *.apk) > "$RUNNER_TEMP/own"
           gh release download "$GITHUB_REF_NAME" -p SHA256SUMS -O "$RUNNER_TEMP/old" 2>/dev/null || : > "$RUNNER_TEMP/old"

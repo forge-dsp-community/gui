@@ -9,7 +9,8 @@ finish-args:
   - --socket=fallback-x11
   - --share=ipc
   - --device=dri
-  - --device=all          # serial ports (/dev/ttyUSB*, /dev/ttyACM*)
+  - --device=all          # serial ports (/dev/ttyUSB*, /dev/ttyACM*): Flatpak has no narrower permission for them
+                          # (--device=usb is raw USB in /dev/bus/usb, not the tty devices)
   - --share=network       # firmware releases from GitHub
   - --filesystem=home     # "Speichern unter"
 modules:
