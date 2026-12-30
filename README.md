@@ -6,7 +6,7 @@ Neue Bedienoberfläche für **Forge DSP** und **ETON CORE D8** als Nachfolger de
 |---|---|---|
 | **Browser, USB** | https://forge-dsp-community.github.io/gui/ → Web Serial → USB-COM des Forge (CP2102, 38400 8N1) | Chrome, Edge oder ein Firefox mit Web Serial; nichts zu installieren |
 | **Desktop-App, USB** | Dieselbe Oberfläche als Programm: [Releases](https://github.com/forge-dsp-community/gui/releases) (Windows msi oder portable exe, Linux deb, rpm, AppImage, Flatpak, macOS dmg). Dateien mit „Speichern unter“, serielle Anschlüsse direkt | nichts weiter; macOS beim ersten Start per Rechtsklick › Öffnen (unsigniert) |
-| **Android-App, USB** (#29, in Arbeit) | Für Android-Headunits (7", 1024×600): dieselbe Oberfläche, Startseite *Fahrzeug* mit großen Tasten (Preset, Lautstärke, Mute, Quelle, GALA, Status), Touch-Layout. Der Forge per USB am Headunit, die App startet beim Einstecken. APK aus den [Releases](https://github.com/forge-dsp-community/gui/releases) bzw. als Artefakt des Workflows `android` | Android 7 oder neuer mit USB-Host und aktueller System-WebView (Chrome 94+); Installation aus unbekannten Quellen erlauben |
+| **Android-App, USB** | Für Android-Headunits (7", 1024×600): dieselbe Oberfläche, Startseite *Fahrzeug* mit großen Tasten (Preset, Lautstärke, Mute, Quelle, GALA, Status), Touch-Layout. Der Forge per USB am Headunit, die App startet beim Einstecken. APK aus den [Releases](https://github.com/forge-dsp-community/gui/releases) bzw. als Artefakt des Workflows `android` | Android 7 oder neuer mit USB-Host und aktueller System-WebView (Chrome 94+); Installation aus unbekannten Quellen erlauben |
 | **ESP32** | Der ESP32 steckt am RS485-Master/Slave-Port, öffnet ein WLAN und liefert die App selbst aus. Die App spricht per WebSocket, der ESP reicht die Zeilen zur UART durch | ESP32 mit 3,3-V-Full-Duplex-Transceiver, siehe [docs/hardware-esp32.md](docs/hardware-esp32.md) |
 
 Die Firmware des Forge (Original BASCOM 1.11.6000 oder der C-Port [forge-dsp-firmware](https://github.com/forge-dsp-community/firmware)) bleibt unverändert, die App nutzt das Textprotokoll.
@@ -73,9 +73,10 @@ pio run -t menuconfig   # WLAN-Name/-Passwort, UART-Pins, Baudrate ("Forge bridg
 
 Desktop-App (Tauri, `src-tauri/`): die Web-App im Webview des Systems, dazu in Rust die serielle Schnittstelle
 (WebKit hat kein Web Serial), „Speichern unter“ und der Abruf der Firmware-Releases. Bauen: `npx tauri build` (braucht
-Rust; unter Linux `libwebkit2gtk-4.1-dev`, `libudev-dev`). Flatpak: `flatpak/`. Die Builds für alle drei Systeme macht
+Rust; unter Linux `libwebkit2gtk-4.1-dev`, `libudev-dev`). Die App läuft nur einmal: ein zweiter Start holt das offene
+Fenster nach vorn. Flatpak: `flatpak/`. Die Builds für alle drei Systeme macht
 `.github/workflows/desktop.yml` (Tag `v*`:
-an das Release, „Run workflow“: nur Artefakte).
+an das Release, ebenfalls erst nach bestandener `ci.yml`, „Run workflow“: nur Artefakte).
 
 Android-App (`android/`, Kotlin): die gebaute Web-App (`dist/`) als Assets in einer WebView
 (`https://appassets.androidplatform.net/assets/index.html`, offline). Die USB-Verbindung zum CP2102 läuft über
@@ -113,13 +114,17 @@ sendet die App dort nie). Lautstärke-Brücke und externe Regler sind dann aus, 
 zeigt „Verbunden über den Host-Dienst“. Ein Firmware-Update gibt den Port per `releasePort()` frei (verlängert, solange
 es läuft), läuft wie bisher direkt über USB und gibt ihn danach zurück. Ohne den Dienst bleibt alles beim USB-Seriell.
 Die Seite *Fahrzeug* und das Touch-Layout gehen auch im Browser: `?skin=touch&page=car`. Die APK baut
-`.github/workflows/android.yml` (jeder Push: Artefakt, Tag `v*`: an das Release), signiert mit dem Release-Schlüssel aus
-den Secrets `ANDROID_KEYSTORE` (base64), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`. Ohne Schlüssel (Forks) nimmt
-er den Debug-Schlüssel, ein Release bricht dann ab. Version aus dem letzten Tag (`1.2.0`, Zwischenstände
+`.github/workflows/android.yml` (jeder Push: Artefakt mit Debug-Schlüssel; „Run workflow“: Artefakt mit Release-Schlüssel; Tag `v*`: an das Release, aber erst
+wenn alle Prüfungen aus `ci.yml` bestanden sind, #56). Der Release-Schlüssel kommt aus
+den Secrets `ANDROID_KEYSTORE` (base64), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`. Ohne Schlüssel (Forks) wird mit dem
+Debug-Schlüssel signiert, ein Release bricht dann ab. Version aus dem letzten Tag (`1.2.0`, Zwischenstände
 `1.2.0-5-gabc1234`), Versionscode `((x·100+y)·100+z)·1000 + Commits seit dem Tag`. Die App aktualisiert sich selbst aus
 dem neuesten GitHub-Release (Einstellungen › App-Update, beim Start höchstens alle 6 Stunden geprüft, Hinweis auf der
 Seite *Fahrzeug*): Download der APK, Abgleich mit `SHA256SUMS` des Releases (beide Workflows führen sie zusammen), Installation über den PackageInstaller. Beim ersten Mal
 fragt Android („Unbekannte Apps installieren“), ab Android 12 danach ohne Rückfrage.
+
+Kein Workflow ersetzt eine Datei, die schon an einem Release hängt (`scripts/release-upload.sh`); soll eine neu
+veröffentlicht werden, vorher auf der Release-Seite löschen.
 
 Zwei Funktionen nur in der Android-App (Details in [docs/android-camilladsp-gala.md](docs/android-camilladsp-gala.md)):
 - **CamillaDSP** (#48): Läuft im Headunit [CamillaDSP](https://github.com/HEnquist/camilladsp) zwischen Android und dem

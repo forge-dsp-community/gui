@@ -1,5 +1,6 @@
 export * from "./model";
 export * from "./read";
+export * from "./cache";
 export * from "./limits";
 export * from "./diagnose";
 export * from "./tuning";

@@ -5,11 +5,15 @@
   import { onDestroy } from "svelte";
   import { t, tk, tx } from "../lib/i18n/index.svelte";
   import { app, watchSpeed, writeOnce } from "../lib/app.svelte";
-  import { galaBoost, galaFullAt, galaParams, gpsFeedView, GALA_NONE, type Modc } from "../lib/device";
+  import { galaBoost, galaFullAt, galaLimited, galaParams, GALA_BOOST_MAX, GALA_NONE, GALA_RAMP_MAX, gpsFeedView, type Modc } from "../lib/device";
   import { androidSettings, isAndroid, setAndroidSettings, type AndroidSettings } from "../lib/android";
 
   let { m }: { m: Modc } = $props();
-  const p = $derived(galaParams(m));
+  const limited = $derived(galaLimited(app.device));
+  const p = $derived(galaParams(m, limited));
+  // a block from before the limits may hold more than the firmware does with it
+  const raw = $derived(galaParams(m, false));
+  const over = $derived(raw.volMax > GALA_BOOST_MAX || raw.bassMax > GALA_BOOST_MAX || raw.ramp > GALA_RAMP_MAX);
   const live = $derived(app.device.speed);
   const dec = (n: number) => String(+n.toFixed(1)).replace(".", ",");
 
@@ -72,6 +76,7 @@
         {#if !p.outs && !p.sums && !p.bassSlope}{t("gala.nothing")}
         {:else}{t("gala.summary", { start: p.start, slope: dec(p.volSlope), max: dec(p.volMax) })}{#if full !== null && (p.outs || p.sums)}{" " + t("gala.fullAt", { kmh: full })}{/if}{/if}
       </p>
+      {#if limited && over}<p class="warn small" data-testid="gala-over">{t("gala.overLimit", { boost: GALA_BOOST_MAX, ramp: GALA_RAMP_MAX })}</p>{/if}
       {#if p.source > 0}<p class="muted small">{t("gala.pulseHint")}</p>{/if}
     </div>
 

@@ -1,8 +1,9 @@
 // Static server for the end-to-end tests: dist/ (the built page) and tests/sim/ below /sim/, the
-// layout of the Pages site.   node scripts/serve-e2e.mjs [PORT]
+// layout of the Pages site, with its Content Security Policy.   node scripts/serve-e2e.mjs [PORT]
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
+import { addCsp } from "./add-csp.mjs";
 
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript",
   ".json": "application/json", ".wasm": "application/wasm", ".svg": "image/svg+xml" };
@@ -18,7 +19,8 @@ createServer(async (req, res) => {
   }
   const file = path.startsWith("/sim/") ? join("tests", path) : join("dist", path);
   try {
-    const body = await readFile(file);
+    let body = await readFile(file);
+    if (file === join("dist", "index.html")) body = addCsp(body.toString());
     res.writeHead(200, { "Content-Type": TYPES[extname(file)] ?? "application/octet-stream", "Cache-Control": "no-store" });
     res.end(body);
   } catch {

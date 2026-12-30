@@ -9,15 +9,17 @@ export interface ReadProgress {
   current: string;
 }
 
-/** read once after connecting; `port` = only the C port answers these */
-const STEPS: { reg: string; port?: boolean; slow?: boolean }[] = [
-  { reg: "system.key.info" },
-  { reg: "system.firmware" },
-  { reg: "system.firmware.port", port: true },
+interface Step { reg: string; port?: boolean; slow?: boolean; live?: boolean }
+/** read once after connecting; `port` = only the C port answers these; `live` = may change without counting
+ * as a change of the stored settings (system.cfg.version), so read on every connect (cache.ts) */
+const STEPS: Step[] = [
+  { reg: "system.key.info", live: true },
+  { reg: "system.firmware", live: true },
+  { reg: "system.firmware.port", port: true, live: true },
   { reg: "system.info" },
   { reg: "system.key.info.list", port: true },
   { reg: "system.number", port: true },   // forge-dsp-firmware 2.8.0; older ports: unknown command
-  { reg: "system.feature.attributes" },
+  { reg: "system.feature.attributes", live: true },
   { reg: "system.limits", port: true },
   { reg: "system.gui.panes" },
   { reg: "gain.out.scale" },
@@ -31,25 +33,26 @@ const STEPS: { reg: string; port?: boolean; slow?: boolean }[] = [
   { reg: "phase.out" },
   { reg: "delay" },
   { reg: "delay.in" },
-  { reg: "mixer.position" },
-  { reg: "mixer.in", port: true },
+  { reg: "mixer.position", live: true },
+  { reg: "mixer.in", port: true, live: true },
   { reg: "mixer.in.max", port: true },
-  { reg: "preset.loaded" },
-  { reg: "preset.select" },
+  { reg: "preset.loaded", live: true },
+  { reg: "preset.select", live: true },
   { reg: "system.channel.name.*" },
   { reg: "system.channel.in.*", port: true },
-  { reg: "system.errors" },
-  { reg: "system.temperature.celsius" },
+  { reg: "system.errors", live: true },
+  { reg: "system.temperature.celsius", live: true },
   { reg: "biquad.clickless", port: true },
-  { reg: "system.supply", port: true },
-  { reg: "system.startup.time", port: true },
-  { reg: "system.uptime", port: true },
+  { reg: "system.supply", port: true, live: true },
+  { reg: "system.startup.time", port: true, live: true },
+  { reg: "system.uptime", port: true, live: true },
   { reg: "system.shutdown.hold", port: true },
   { reg: "system.spdif.out", port: true },
   { reg: "system.spdif.rate", port: true },
-  { reg: "system.vu", port: true },
-  { reg: "system.vu.out", port: true },
-  { reg: "system.vu.spdif", port: true },
+  { reg: "system.spdif.hold", port: true },
+  { reg: "system.vu", port: true, live: true },
+  { reg: "system.vu.out", port: true, live: true },
+  { reg: "system.vu.spdif", port: true, live: true },
   { reg: "system.dsp.limiter", port: true },
   { reg: "system.dsp.limiter.attack", port: true },
   { reg: "system.dsp.limiter.release", port: true },
@@ -63,6 +66,14 @@ const STEPS: { reg: string; port?: boolean; slow?: boolean }[] = [
 /** lists whose entries are read one by one: system.feature.attributes=["fr","hw"] -> ….fr, ….hw */
 const SUBLISTS = ["system.feature.attributes", "system.gui.panes", "modc.version.attributes", "system.limits"];
 
+export interface ReadOptions {
+  /** the stored values are known: only what changes on its own is read into this state, and `also` */
+  base?: DeviceState;
+  also?: string[];
+  /** gets the registers that stayed without any answer */
+  lost?: string[];
+}
+
 /**
  * Reads the complete state of one device. The protocol is slow (38400 Bd, the mixer and biquad
  * lists take seconds), so this runs once; afterwards `applyAnswer` keeps the state current.
@@ -71,12 +82,13 @@ const SUBLISTS = ["system.feature.attributes", "system.gui.panes", "modc.version
 export async function readDevice(
   client: ForgeClient,
   onProgress: (p: ReadProgress) => void = () => {},
+  o: ReadOptions = {},
 ): Promise<DeviceState> {
-  const state = emptyState();
-  const steps = [...STEPS];
-  const skipped: { reg: string; port?: boolean; slow?: boolean }[] = [];
+  const state = o.base ?? emptyState();
+  const steps = o.base ? STEPS.filter((x) => x.live || o.also?.includes(x.reg)) : [...STEPS];
+  const skipped: Step[] = [];
   let portRefused = false;   // original firmware: it answered "unknown command"
-  const missed: { reg: string; port?: boolean; slow?: boolean }[] = [];   // port registers without an answer
+  const missed: Step[] = [];   // port registers without an answer
   for (let i = 0; i < steps.length; i++) {
     const { reg, port } = steps[i];
     onProgress({ done: i, total: steps.length, current: reg });
@@ -104,6 +116,7 @@ export async function readDevice(
       `${reg}: ${answers ? answers.map((a) => a.kind).join(",") : "keine Antwort"} (port ${state.identity.port ?? "–"})`]);
     if (!answers) {   // optional register, or an answer lost while connecting: a port register is asked once more at the end
       if (port) missed.push(steps[i]);
+      else o.lost?.push(reg);
       continue;
     }
     for (const a of answers) {
@@ -130,6 +143,7 @@ export async function readDevice(
     for (const st of [...skipped, ...missed]) {
       onProgress({ done: steps.length, total: steps.length, current: st.reg });
       const a = await client.get(st.reg).catch(() => null);
+      if (!a) o.lost?.push(st.reg);
       for (const x of a ?? []) applyAnswer(state, x);
     }
   }

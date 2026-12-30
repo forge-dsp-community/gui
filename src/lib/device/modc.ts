@@ -2,13 +2,15 @@
 // Names and help follow the dialogs of the original GUI; field meanings are given only where the
 // firmware sources document them (forge-dsp-firmware src/modc.c, docs/port-changes.md).
 import { modcTypeVersion, type DeviceState, type Modc } from "./model";
+import { GALA_BOOST_MAX, GALA_RAMP_MAX } from "./limits";
 import { t, tk, tx } from "../i18n/index.svelte";
 
 /** One input of a block's dialog; indices are 1-based as in the firmware (event 1..4, set 1..4, flags 1..4). */
 export type Field =
   | { kind: "event"; i: number; label: string }
-  /** one byte, optionally shown scaled (value * mul, e.g. steps of 250 ms as seconds) */
-  | { kind: "byte"; of: "sets" | "flags" | "events"; i: number; label: string; mul?: number; unit?: string; hint?: string }
+  /** one byte, optionally shown scaled (value * mul, e.g. steps of 250 ms as seconds); max: largest
+   *  value the field takes, as shown */
+  | { kind: "byte"; of: "sets" | "flags" | "events"; i: number; label: string; mul?: number; unit?: string; max?: number; hint?: string }
   /** 16 bits over two bytes, low byte at i; div: shown as value / div */
   | { kind: "word"; of: "sets"; i: number; label: string; signed?: boolean; div?: number; unit?: string; min?: number; max?: number; hint?: string }
   /** a value from a list; shift/width: only these bits of the byte (the others stay), first: value of options[0] */
@@ -74,10 +76,10 @@ export const MODC_TYPES: ModcType[] = [
       { kind: "byte", of: "sets", i: 3, label: tk("modc.galaTimeout"), mul: 0.1, unit: "s", hint: tk("modc.galaTimeoutHint") },
       { kind: "byte", of: "flags", i: 3, label: tk("modc.galaStart"), unit: "km/h" },
       { kind: "byte", of: "events", i: 1, label: tk("modc.galaVolSlope"), mul: 0.1, unit: "dB/10 km/h", hint: "0 = 1 dB" },
-      { kind: "byte", of: "flags", i: 4, label: tk("modc.galaVolMax"), mul: 0.5, unit: "dB", hint: "0 = 6 dB" },
+      { kind: "byte", of: "flags", i: 4, label: tk("modc.galaVolMax"), mul: 0.5, unit: "dB", max: GALA_BOOST_MAX, hint: tk("modc.galaVolMaxHint") },
       { kind: "byte", of: "events", i: 2, label: tk("modc.galaBassSlope"), mul: 0.1, unit: "dB/10 km/h", hint: tk("modc.galaBassSlopeHint") },
-      { kind: "byte", of: "events", i: 3, label: tk("modc.galaBassMax"), mul: 0.5, unit: "dB", hint: "0 = 6 dB" },
-      { kind: "byte", of: "events", i: 4, label: tk("modc.galaRamp"), mul: 0.1, unit: "dB/s", hint: "0 = 1 dB/s" },
+      { kind: "byte", of: "events", i: 3, label: tk("modc.galaBassMax"), mul: 0.5, unit: "dB", max: GALA_BOOST_MAX, hint: tk("modc.galaBassMaxHint") },
+      { kind: "byte", of: "events", i: 4, label: tk("modc.galaRamp"), mul: 0.1, unit: "dB/s", max: GALA_RAMP_MAX, hint: tk("modc.galaRampHint") },
     ] },
   { type: 106, name: tk("modc.mono"), help: tk("modc.switchesOutputPairsMono"),
     fields: [
@@ -212,6 +214,9 @@ export function modcWrites(n: number, total: number, before: Modc, after: Modc):
 }
 export const copyModc = (m: Modc): Modc => ({ ...m, flags: [...m.flags], events: [...m.events], sets: [...m.sets] });
 
+/** bit of the second CT7302 among the chips found (features.hw[5]) */
+const CT7302_22 = 0x10;
+
 /**
  * Blocks about a chip only make sense when the device has it (#26). The firmware reports the chips it
  * found in system.feature.attributes.hw = [.., found other]; the bits depend on the build:
@@ -224,6 +229,12 @@ export function deviceHasChip(s: DeviceState, type: number): boolean {
   if (type === 69) return s.identity.model !== "96LN" && found(0x18);
   if (type === 79) return s.identity.model === "96ELN3" && found(0x04);
   return true;
+}
+
+/** the second S/PDIF chip (0x22), the one that scans the inputs or feeds the S/PDIF output */
+export function secondCt7302(s: DeviceState): boolean {
+  const hw = s.features.hw, other = Array.isArray(hw) && typeof hw[5] === "number" ? hw[5] : null;
+  return s.identity.model !== "96LN" && (other === null || (other & CT7302_22) !== 0);
 }
 
 /** types the page of the device settings shows in words (#26): main clock, S/PDIF, ES9038PRO */
