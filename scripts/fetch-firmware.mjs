@@ -38,16 +38,40 @@ export function buildIndex(releases, files) {
   };
 }
 
-async function get(url, json) {
+const ATTEMPTS = 4;
+
+/** GET with up to ATTEMPTS tries: a dropped connection, 429 and 5xx are worth another one (#43) */
+export async function get(url, json, { fetcher = fetch, wait = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   const headers = { "User-Agent": "forge-dsp-gui-ng-pages", Accept: json ? "application/vnd.github+json" : "application/octet-stream" };
   if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-  const r = await fetch(url, { headers });
-  if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
-  return json ? r.json() : new Uint8Array(await r.arrayBuffer());
+  for (let n = 1; ; n++) {
+    let error, again = true;
+    try {
+      const r = await fetcher(url, { headers });
+      if (r.ok) return json ? await r.json() : new Uint8Array(await r.arrayBuffer());
+      error = new Error(`${url}: HTTP ${r.status}`);
+      again = r.status === 429 || r.status >= 500;
+    } catch (e) {
+      error = new Error(`${url}: ${e.message}`);
+    }
+    if (!again || n === ATTEMPTS) throw error;
+    console.error(`${error.message}, trying again`);
+    await wait(1000 * 2 ** (n - 1));
+  }
+}
+
+/** every release of the repository, page by page (the API gives at most 100 at once) */
+export async function listReleases(repo, read = get) {
+  const all = [];
+  for (let page = 1; ; page++) {
+    const part = await read(`https://api.github.com/repos/${repo}/releases?per_page=100&page=${page}`, true);
+    all.push(...part);
+    if (part.length < 100) return all;
+  }
 }
 
 async function main(out, repo = REPO) {
-  const releases = await get(`https://api.github.com/repos/${repo}/releases?per_page=100`, true);
+  const releases = await listReleases(repo);
   const files = {};
   for (const r of releases) {
     if (r.draft || !wanted(r.tag_name)) continue;
