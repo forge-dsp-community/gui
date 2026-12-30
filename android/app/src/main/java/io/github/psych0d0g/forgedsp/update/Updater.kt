@@ -5,7 +5,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInstaller
+import androidx.core.content.ContextCompat
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings as SystemSettings
@@ -153,12 +155,15 @@ object Updater {
             s.openWrite("app.apk", 0, apk.length()).use { out -> apk.inputStream().use { it.copyTo(out) }; s.fsync(out) }
             val rcv = object : BroadcastReceiver() {
                 override fun onReceive(c: Context, i: Intent) {
+                    // #57: before Android 13 any app could send this and have its own intent started from here
+                    if (i.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1) != id) return
                     when (val st = i.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
                         PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                             @Suppress("DEPRECATION")
                             val confirm = if (Build.VERSION.SDK_INT >= 33) i.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
                                 else i.getParcelableExtra(Intent.EXTRA_INTENT)
-                            confirm?.let { c.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                            if (confirm != null && bySystem(c, confirm)) c.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            else { state = State.ERROR; err = "no system installer for the confirmation" }
                         }
                         PackageInstaller.STATUS_SUCCESS -> { state = State.CURRENT; runCatching { c.unregisterReceiver(this) } }
                         else -> {
@@ -170,14 +175,17 @@ object Updater {
                     }
                 }
             }
-            val f = IntentFilter(ACTION)
-            if (Build.VERSION.SDK_INT >= 33) ctx.registerReceiver(rcv, f, Context.RECEIVER_NOT_EXPORTED)
-            else @Suppress("UnspecifiedRegisterReceiverFlag") ctx.registerReceiver(rcv, f)
+            // not exported on every Android version (before 13 by a permission only this app has)
+            ContextCompat.registerReceiver(ctx, rcv, IntentFilter(ACTION), ContextCompat.RECEIVER_NOT_EXPORTED)
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
             val intent = PendingIntent.getBroadcast(ctx, id, Intent(ACTION).setPackage(ctx.packageName), flags)
             s.commit(intent.intentSender)
         }
     }
+
+    /** the activity of the intent belongs to the system (the package installer) */
+    private fun bySystem(c: Context, i: Intent): Boolean =
+        c.packageManager.resolveActivity(i, 0)?.activityInfo?.applicationInfo?.let { it.flags and ApplicationInfo.FLAG_SYSTEM != 0 } == true
 
     private fun fail(e: Throwable) {
         state = State.ERROR

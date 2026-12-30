@@ -16,12 +16,23 @@ import java.util.concurrent.Executor
  * (or MODIFY_AUDIO_SETTINGS_PRIVILEGED / BLUETOOTH_PRIVILEGED) and on the hidden API allowlist
  * (android/rom/). Only while the control connection is up: without it the device goes back to
  * VARIABLE at once, else USB sound would play at full level.
+ *
+ * Android 15+ with the unified absolute volume (aconfig unify_absolute_volume_management, on in
+ * Android 17): AudioService no longer plays an absolute device at full level itself. The audio
+ * policy does it, but only for the devices AudioService names to it
+ * (AudioSystem.setDeviceAbsoluteVolumeEnabled), and those are Bluetooth and hearing aids only. A USB
+ * device registered as absolute kept the attenuation of its index, and the master came on top of it.
+ * So the app names the USB device to the audio policy itself ([policyFull]), and takes it back first
+ * when it leaves the mode.
  */
 class AbsoluteVolume(private val ctx: Context, private val onIndex: (index: Int, max: Int) -> Unit) {
     private val am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var device: Any? = null          // AudioDeviceAttributes of the USB output while absolute
     @Volatile var active = false; private set
     @Volatile var error = ""; private set
+    /** the audio policy plays the USB output at full level for us (false: Android still attenuates by
+     *  its index, the master comes on top: quieter, never louder) */
+    @Volatile var fullLevel = false; private set
 
     companion object {
         private val PERMISSIONS = listOf("android.permission.MODIFY_AUDIO_ROUTING",
@@ -39,6 +50,32 @@ class AbsoluteVolume(private val ctx: Context, private val onIndex: (index: Int,
             .filter { it.type == AudioDeviceInfo.TYPE_USB_DEVICE || it.type == AudioDeviceInfo.TYPE_USB_HEADSET }
             .sortedByDescending { it.productName?.toString()?.contains("forge", true) == true }
             .firstOrNull()
+
+        /**
+         * The audio policy plays the media volume group on the device of [attr] (AudioDeviceAttributes)
+         * at full level ([on]) or by its index again. null = done (or not needed: no such call before
+         * Android 15, AudioService did it itself), else the error. The audio policy keys this by
+         * device type and keeps it until it is taken back or audioserver restarts.
+         */
+        fun policyFull(attr: Any, on: Boolean): String? {
+            val m = runCatching {
+                Class.forName("android.media.AudioSystem").getMethod("setDeviceAbsoluteVolumeEnabled",
+                    Int::class.javaPrimitiveType, String::class.java, Boolean::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+            }.getOrNull() ?: return null
+            return runCatching {
+                val type = attr.javaClass.getMethod("getInternalType").invoke(attr) as Int
+                // STREAM_DEFAULT (-1) when taken back, as AudioService does
+                val r = m.invoke(null, type, "", on, if (on) AudioManager.STREAM_MUSIC else -1) as Int
+                if (r == 0) null else "audio policy: $r"
+            }.getOrElse { (it.cause ?: it).let { e -> e.message ?: e.toString() } }
+        }
+
+        /** at the start of the service: a full level left behind by an earlier process (killed while
+         *  absolute) goes back to the index; AudioService dropped its absolute registration already */
+        fun clearPolicy(am: AudioManager) {
+            val out = usbOutput(am) ?: return
+            runCatching { policyFull(Class.forName("android.media.AudioDeviceAttributes").getConstructor(AudioDeviceInfo::class.java).newInstance(out), false) }
+        }
     }
 
     val max get() = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
@@ -99,6 +136,19 @@ class AbsoluteVolume(private val ctx: Context, private val onIndex: (index: Int,
             active = true
             error = ""
             runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, index.coerceIn(0, max), 0) }
+            // full level only now: the master is set (VolumeControl), the index is the start index.
+            // Android 17 (unify_absolute_volume_management): AudioPolicyService refuses this call from
+            // app uids (INVALID_OPERATION, -38 in the JNI log, AudioSystem returns an error). The
+            // ROM's AudioService does it itself for a registered USB output (device repo patch 0005);
+            // without it Android keeps attenuating by the index. Both are safe (never louder than
+            // the index alone), so the mode stays on: before, it switched off at once and no Android
+            // volume reached the Forge at all.
+            val e = policyFull(attr, true)
+            fullLevel = e == null
+            // #67: refused for the app says nothing about the level: the ROM may have set it, which the app
+            // cannot read. Before, "Android attenuates as well" was shown although it did not.
+            error = if (e == null) "" else ctx.getString(io.github.psych0d0g.forgedsp.R.string.abs_level_by_rom)
+            android.util.Log.i("ForgeVol", "absolute on, index $index/$max, full level by app: $fullLevel ${e ?: ""}")
             true
         }.getOrElse { fail((it.cause ?: it).let { e -> e.message ?: e.toString() }) }
     }
@@ -109,17 +159,14 @@ class AbsoluteVolume(private val ctx: Context, private val onIndex: (index: Int,
         active = false
         val attr = device ?: return
         device = null
+        // the level first: back to the attenuation of the index at once (refused for apps on Android
+        // 17: then the ROM's AudioService takes it back with the VARIABLE behavior below)
+        if (fullLevel) policyFull(attr, false)?.let { error = "reset: $it" }
+        fullLevel = false
         runCatching {
             val cAttr = Class.forName("android.media.AudioDeviceAttributes")
             AudioManager::class.java.getMethod("setDeviceVolumeBehavior", cAttr, Int::class.javaPrimitiveType).invoke(am, attr, VARIABLE)
         }.onFailure { error = "reset: " + ((it.cause ?: it).message ?: it.toString()) }
-    }
-
-    /** the master changed on the Forge: the Android volume follows */
-    fun follow(index: Int) {
-        if (!active) return
-        val i = index.coerceIn(0, max)
-        if (am.getStreamVolume(AudioManager.STREAM_MUSIC) != i) runCatching { am.setStreamVolume(AudioManager.STREAM_MUSIC, i, 0) }
     }
 
     private fun fail(e: String): Boolean { error = e; active = false; return false }

@@ -2,6 +2,7 @@
   import { app, meter, outName, resetMeter, setMeter, setVuFloor, VU_FLOORS, type MeterSource } from "../lib/app.svelte";
   import { i18n, LANGS, setLang, t, tk, type Lang, tx } from "../lib/i18n/index.svelte";
   import AndroidPanel from "../components/AndroidPanel.svelte";
+  import ExtLevelPanel from "../components/ExtLevelPanel.svelte";
   import { isAndroid } from "../lib/android";
 
   // Settings of this GUI (stored in the browser, not in the Forge).
@@ -16,7 +17,7 @@
   <p class="muted">{t("settings.settingsInterfaceTheyApply")}</p>
 </header>
 
-{#if isAndroid()}<AndroidPanel />{/if}
+{#if isAndroid()}<AndroidPanel /><ExtLevelPanel />{/if}
 
 <section class="panel box">
   <h3>{t("common.language")}</h3>

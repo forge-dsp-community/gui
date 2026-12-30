@@ -5,15 +5,20 @@
 //     open(id, baud)                      permission + open; answer through settle(id, error)
 //     write(base64) / writeRaw(base64) / setBaud(baud) / close()   (writeRaw: bootloader, the service keeps quiet)
 //     settings(): JSON / setSettings(JSON): error / refreshMaster()    the background service (volume, autostart)
+//     resetLevel()                        external level control (#50): offset of the target back to 0
 //     save(id, base64, name, mime)        "save as" (Storage Access Framework); settle(id, error|"cancel")
 //     update(): JSON / checkUpdate() / installUpdate()   self-update from the GitHub releases
 //     keepScreenOn(on)                    screen stays on (firmware update, #41)
 //     debuggable(): boolean               debug build (android/test-rig drives the GUI through window.__forgeRig)
+//     host(): boolean                     through the host service of the head unit ROM (gui#64), not the USB port
+//     portDone()                          firmware update through: the port goes back to the host service
 //   window.__forgeAndroid  (this file)
 //     data(base64)                        received bytes
 //     gone()                              the Forge was unplugged
 //     settle(id, error)                   end of an asynchronous call ("" = ok)
 import { ByteQueue, LineSplitter, type Transport } from "./transport/types";
+import type { ExtLevelConfig, ExtLevelState } from "./device/extlevel";
+import { t } from "./i18n/index.svelte";
 
 interface Bridge {
   present(): boolean;
@@ -34,6 +39,9 @@ interface Bridge {
   recover?(): void;
   poll?(): string;
   pollEvents?(): string;
+  resetLevel?(): void;
+  host?(): boolean;
+  portDone?(): void;
 }
 
 const bridge = (): Bridge | null => (typeof window !== "undefined" ? ((window as unknown as { ForgeAndroid?: Bridge }).ForgeAndroid ?? null) : null);
@@ -45,6 +53,10 @@ export const androidDebuggable = () => !!bridge()?.debuggable?.();
 /** screen stays on while true (no-op outside the app and with older apps) */
 export const androidKeepScreenOn = (on: boolean) => bridge()?.keepScreenOn?.(on);
 /** the service of the app looks for the rate of the Forge again (#42); false with older apps */
+/** the app talks through the host service of the head unit ROM (gui#64); false with older apps */
+export const androidHost = () => !!bridge()?.host?.();
+/** gui#64: the firmware update is through, the app gives the port back to the host service (no-op without it) */
+export const androidPortDone = () => bridge()?.portDone?.();
 export const androidRecover = () => { const b = bridge(); if (!b?.recover) return false; b.recover(); return true; };
 
 const waiting = new Map<number, (err: string) => void>();
@@ -106,7 +118,7 @@ export async function openAndroidSerial(baud = 38400): Promise<Transport> {
   const dec = new TextDecoder();
   onData = (bytes) => { queue.push(bytes); split.push(dec.decode(bytes, { stream: true })); };
   return {
-    name: "USB (Android)",
+    name: b.host?.() ? t("android.transportHost") : "USB (Android)",
     write: async (line) => { b.write(toB64(new TextEncoder().encode(line))); hurry(); },
     onLine: (fn) => listeners.push(fn),
     onClose: (fn) => goneFns.push(fn),
@@ -118,11 +130,23 @@ export async function openAndroidSerial(baud = 38400): Promise<Transport> {
 
 /** how the Android volume acts on the Forge (android/…/service/VolumeControl.kt) */
 export type VolumeMode = "OFF" | "MIRROR" | "MIRROR_FIXED" | "REMOTE" | "ABSOLUTE";
+/** where the service takes the speed for GALA from (#49): OFF, GPS (LocationManager); a vehicle source of
+ *  the system may follow later */
+export type SpeedSource = "OFF" | "GPS";
+/** the GPS feed of the service (read only): OFF, NO_PERMISSION (asked when switched on), DENIED, DISABLED
+ *  (location off in Android), BACKGROUND (the service may not use the location before the app was opened),
+ *  NO_FIX, FIX; kmh: the smoothed speed (null without valid fix); sentMs: ms since the last set system.kmh;
+ *  galaCommand: a GALA block with the command source is on */
+export interface GpsFeed { state: "OFF" | "NO_PERMISSION" | "DENIED" | "DISABLED" | "BACKGROUND" | "NO_FIX" | "FIX"; kmh: number | null; sentMs: number | null; galaCommand: boolean }
 export interface AndroidSettings {
   volumeMode: VolumeMode;
   rangeDb: number;
+  /** upper limit of the volume modes in dB, -60..0, 0 = none (#57); missing with older apps */
+  maxDb?: number;
   stepDb: number;
   autostart: boolean;
+  /** gui#64: through the host service of the ROM: volume and external levels are the system's (read only) */
+  host?: boolean;
   /** state of the service (read only) */
   status?: string;
   master?: number[] | null;
@@ -131,6 +155,14 @@ export interface AndroidSettings {
   absoluteAvailable?: boolean;
   absoluteActive?: boolean;
   absoluteError?: string;
+  /** GALA speed from GPS (#49); older apps leave it out */
+  speedSource?: SpeedSource;
+  gps?: GpsFeed;
+  /** external level controls (#50): the target "sub"; older apps leave it out */
+  extLevel?: ExtLevelConfig;
+  extLevelState?: ExtLevelState | null;
+  /** the app may show the hint as an overlay (else a toast) */
+  overlayAllowed?: boolean;
 }
 export function androidSettings(): AndroidSettings | null {
   const b = bridge();
@@ -145,6 +177,9 @@ export function setAndroidSettings(s: Partial<AndroidSettings>): string {
 }
 /** the control blocks changed: the service looks for the volume block again */
 export function androidRefreshMaster() { bridge()?.refreshMaster(); }
+
+/** external level control (#50): the offset of the target back to the base level */
+export const androidResetLevel = () => bridge()?.resetLevel?.();
 
 /** "save as" in the app; false if cancelled */
 export async function androidSave(data: Uint8Array, name: string, mime = "application/octet-stream"): Promise<boolean> {

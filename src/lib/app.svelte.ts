@@ -7,7 +7,7 @@ import { identifyFlash, type FlashId } from "./boot/identify";
 import { deviceError, explain } from "./errors";
 import { autoPort, openNativeSerial, portsNative, type PortInfo } from "./transport/native";
 import { isNative } from "./native";
-import { androidDebuggable, androidPresent, androidRecover, androidRefreshMaster, isAndroid, openAndroidSerial } from "./android";
+import { androidDebuggable, androidPortDone, androidPresent, androidRecover, androidRefreshMaster, isAndroid, openAndroidSerial } from "./android";
 import { openSim, simFlavours } from "./transport/sim";
 import { openWebSocket } from "./transport/websocket";
 import { t } from "./i18n/index.svelte";
@@ -33,7 +33,7 @@ export interface BootState {
 }
 
 export type PageId = "overview" | "car" | "device" | "mixer" | "filters" | "delay" | "modc" | "presets" | "biquads"
-  | "diagnose" | "firmware" | "console" | "sdcard" | "settings";
+  | "diagnose" | "firmware" | "console" | "sdcard" | "settings" | "camilla";
 
 export const app = $state({
   page: "overview" as PageId,
@@ -598,6 +598,8 @@ export async function leaveBootloader() {
   } catch (e) {
     app.error = explain(e);
     await disconnect();
+  } finally {
+    androidPortDone();   // gui#64: the port back to the host service of the ROM
   }
 }
 

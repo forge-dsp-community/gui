@@ -8,6 +8,6 @@ import android.content.Intent
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
-        if (Settings.load(ctx).autostart) ForgeService.start(ctx)
+        if (Settings.load(ctx).autostart) ForgeService.startInBackground(ctx)
     }
 }

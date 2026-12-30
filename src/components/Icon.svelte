@@ -5,6 +5,7 @@
     inputs: "M3 12h10M9 8l4 4-4 4M15 5h4a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-4",
     mixer: "M6 4v16M12 4v16M18 4v16M4 9h4M10 15h4M16 7h4",
     filters: "M3 15c3 0 4-8 7-8s3 9 6 9 2-4 5-4",
+    camilla: "M3 12h3l2-5 3 10 2-7 2 4h6M4 19h16M4 5h16",  // CamillaDSP on the head unit (#48)
     delay: "M12 7v5l3 2M12 3a9 9 0 1 0 9 9",
     outputs: "M11 5 6 9H3v6h3l5 4zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13",
     modc: "M4 6h6v5H4zM14 13h6v5h-6zM10 8.5h4v7M14 15.5h0",

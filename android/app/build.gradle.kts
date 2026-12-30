@@ -45,6 +45,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    // gui#64: IForgeHost of the head unit ROM (src/main/aidl, a copy of the ROM's files)
+    buildFeatures { aidl = true }
+    // unit tests (#49): org.json and the like from android.jar return defaults instead of throwing
+    testOptions { unitTests.isReturnDefaultValues = true }
 }
 
 tasks.named("preBuild") { dependsOn(copyWeb) }
@@ -55,4 +59,6 @@ dependencies {
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.github.mik3y:usb-serial-for-android:3.8.1")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")   // the real org.json for Settings in the unit tests
 }

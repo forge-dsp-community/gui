@@ -13,7 +13,7 @@ Die Firmware des Forge (Original BASCOM 1.11.6000 oder der C-Port [forge-dsp-fir
 
 **Stand:** Release 1.9.0 und Hauptzweig. Seiten: Übersicht mit Pegeln aller Ein- und Ausgänge, Startzeiten und Laufzeit (Port-Firmware ab 2.4.1), Mixer als Mischpult (Kanalzüge, Routing,
 Ausgangsbank, Profile, „All Over“), Filter & EQ (Frequenz- und Phasengang, Weichenansicht mit elektrischer Summe,
-Kanal kopieren, Filter aus REW übernehmen, Weichen-Assistent), Laufzeit, Steuerblöcke (Loudness nennt die nötigen freien Filter und lässt sich nur einschalten, wenn sie frei sind, die Filterseite hält sie frei; darin GALA: geschwindigkeitsabhängige Lautstärke mit Kennlinie, Live-Anzeige und Testgeschwindigkeit, ab Port-Firmware mit #71), Geräteeinstellungen (Ein-/Ausschalten als Ablauf, Clickless, Haupttakt, S/PDIF, ES9038PRO in Worten; nur, was das Gerät hat; Werks-Reset ab Port-Firmware 2.6.2, zeigt und sichert vorher die Kalibrierung, #40), Presets mit Abstimmungsdateien im `.cfg`-Format der Original-GUI und Vergleich
+Kanal kopieren, Filter aus REW übernehmen, Weichen-Assistent), Laufzeit, Steuerblöcke (Loudness nennt die nötigen freien Filter und lässt sich nur einschalten, wenn sie frei sind, die Filterseite hält sie frei; darin GALA: geschwindigkeitsabhängige Lautstärke mit Kennlinie, Live-Anzeige und Testgeschwindigkeit, ab Port-Firmware mit #71; in der Android-App auch mit der Geschwindigkeit aus GPS, #49), Geräteeinstellungen (Ein-/Ausschalten als Ablauf, Clickless, Haupttakt, S/PDIF, ES9038PRO in Worten; nur, was das Gerät hat; Werks-Reset ab Port-Firmware 2.6.2, zeigt und sichert vorher die Kalibrierung, #40), Presets mit Abstimmungsdateien im `.cfg`-Format der Original-GUI und Vergleich
 (zwei Presets oder Gerät gegen Datei, Unterschiede in Worten), Biquad-Verteilung, Diagnose mit Log der Speicherkarte, Speicherkarte, Firmware-Update im Browser (auch direkt aus den
 Firmware-Releases; in der Android-App aus einer Datei, App dabei im Vordergrund lassen, #41), Einstellungen, Konsole. Abziehen, Ausschalten oder ein Neustart der ESP32-Bridge werden erkannt: die App geht auf offline und verbindet neu (#34). In der Kopfzeile Ausgangspegel, Master-Lautstärke und Rückgängig/Wiederholen; Tastenkürzel nach dem ETON Control
 Center (Übersicht mit `?`). Viele Funktionen
@@ -82,18 +82,37 @@ Android-App (`android/`, Kotlin): die gebaute Web-App (`dist/`) als Assets in ei
 (`https://appassets.androidplatform.net/assets/index.html`, offline). Die USB-Verbindung zum CP2102 läuft über
 usb-serial-for-android, in die Seite gereicht als `window.ForgeAndroid` (`src/lib/android.ts`: Zeilen, rohe Bytes für den
 Bootloader, Baudrate, „Speichern unter“). Dateiauswahl über die Dateien-App des Systems, Firmware-Releases von der
-Pages-Seite. Die Android-Statusleiste ist ausgeblendet (Wischen vom oberen Rand zeigt sie kurz). Bauen: `npm run build`, dann `gradle -p android assembleRelease` (JDK 17, Android-SDK 35, Gradle 8.10.2).
+Pages-Seite. Die Android-Statusleiste ist ausgeblendet (Wischen vom oberen Rand zeigt sie kurz). Bauen: `npm run build`, dann `gradle -p android assembleRelease` (JDK 17, Android-SDK 35, Gradle 8.10.2), Unit-Tests der App: `gradle -p android testDebugUnitTest`.
 Die Verbindung hält ein Hintergrunddienst (`android/…/service/`), auch ohne geöffnete Oberfläche; er startet beim
 Einstecken des Forge (ohne die Oberfläche zu öffnen) und mit dem Headunit. Er lässt auf Wunsch die Android-Lautstärke
 auf den Forge-Master (Steuerblock „Lautstärke“) wirken: spiegeln, spiegeln mit festem Android-Pegel oder als
 Remote-Lautstärke (Einstellungen › Android-App). Im eigenen ROM, mit der App als privilegierter System-App, gibt es
 zusätzlich „Absolut“ (#31): absolute Lautstärke auf dem USB-Audiogerät, Android gibt 0 dB aus und der Index stellt den
-Master, nur solange der Forge antwortet (sonst sofort zurück auf normale Lautstärke). Das ROM legt dafür
+Master, nur solange der Forge antwortet (sonst sofort zurück auf normale Lautstärke). Beim Einschalten wird es nie
+lauter: der Master übernimmt die bisherige Android-Dämpfung. Das ROM legt dafür
 `android/rom/privapp-permissions-forgedsp.xml` (Berechtigungen) und `android/rom/sysconfig-forgedsp.xml` (Freigabe der
 System-API) neben die APK. Andere Apps senden mit der Berechtigung
 `io.github.psych0d0g.forgedsp.permission.CONTROL` Zeilen per Broadcast `io.github.psych0d0g.forgedsp.action.SEND`
-(Extra `line`, optional `id`, Paket `io.github.psych0d0g.forgedsp`) und bekommen `…action.ANSWER` (Extras `id`,
+(Extra `line`, optional `id`, Paket `io.github.psych0d0g.forgedsp`) (`set` auf `system.*` und `preset.*` nur für `system.kmh` und `preset.select`) und bekommen `…action.ANSWER` (Extras `id`,
 `lines`, ggf. `error`) und die Ereignisse des Forge als `…action.EVENT` (Extra `line`).
+Externe Regler (#50, Details in [docs/android-level-intent.md](docs/android-level-intent.md)): eine System-App
+(z. B. die Fahrzeug-App für einen zweiten Drehregler) ändert den Pegel des Ziels „sub“ (Vorgabe Ausgänge 7 + 8,
+Schritt 1 dB, −20 … +3 dB relativ zum gespeicherten Grundwert, nie über die Obergrenze des Ausgangs) per Broadcast
+`io.github.psych0d0g.forgedsp.action.ADJUST_LEVEL` an das Paket `io.github.psych0d0g.forgedsp`, Extras `target`
+(String, `"sub"`) und `step_db` (Int, mit Vorzeichen) oder `steps` (Int, Rasten des eingestellten Schritts), mit der
+Berechtigung `io.github.psych0d0g.forgedsp.permission.ADJUST_LEVEL` (`signature|privileged`). Schnelle Schritte schreibt
+die App gesammelt (ein Schreibzugriff, wenn der Regler 250 ms ruht, höchstens einer pro Sekunde), Grundwert und
+Offset bleiben je Preset gespeichert und werden beim Verbinden abgeglichen; übernommen erst, wenn der Forge jeden
+Ausgang bestätigt hat, ein Teilfehler verschiebt die Obergrenze nicht. Einblendung „Sub +2 dB“ ohne Fokus.
+Einstellungen › Externe Regler: Ausgänge, Schritt, Bereich, Offset und Zurücksetzen.
+Host-Dienst (#64): Bringt das ROM des Headunits einen Systemdienst mit, der den Forge-Port dauerhaft hält (Action
+`com.avin.avant4.car.action.FORGE_HOST`, Paket `com.avin.avant4.car`, AIDL `IForgeHost` als Kopie unter
+`android/app/src/main/aidl/`), und hat die App dessen Berechtigung `com.avin.avant4.car.permission.FORGE_HOST`
+(`signature|preinstalled`, also nur vorinstalliert), öffnet sie den CP2102 nicht selbst: Zeilen gehen über
+`command()`, Ereignisse kommen über den Callback, Baudrate, Handshake und Ping macht der Dienst (`system.baud.usb`
+sendet die App dort nie). Lautstärke-Brücke und externe Regler sind dann aus, beides macht das ROM; die Oberfläche
+zeigt „Verbunden über den Host-Dienst“. Ein Firmware-Update gibt den Port per `releasePort()` frei (verlängert, solange
+es läuft), läuft wie bisher direkt über USB und gibt ihn danach zurück. Ohne den Dienst bleibt alles beim USB-Seriell.
 Die Seite *Fahrzeug* und das Touch-Layout gehen auch im Browser: `?skin=touch&page=car`. Die APK baut
 `.github/workflows/android.yml` (jeder Push: Artefakt mit Debug-Schlüssel; „Run workflow“: Artefakt mit Release-Schlüssel; Tag `v*`: an das Release, aber erst
 wenn alle Prüfungen aus `ci.yml` bestanden sind, #56). Der Release-Schlüssel kommt aus
@@ -107,7 +126,27 @@ fragt Android („Unbekannte Apps installieren“), ab Android 12 danach ohne R�
 Kein Workflow ersetzt eine Datei, die schon an einem Release hängt (`scripts/release-upload.sh`); soll eine neu
 veröffentlicht werden, vorher auf der Release-Seite löschen.
 
+Zwei Funktionen nur in der Android-App (Details in [docs/android-camilladsp-gala.md](docs/android-camilladsp-gala.md)):
+- **CamillaDSP** (#48): Läuft im Headunit [CamillaDSP](https://github.com/HEnquist/camilladsp) zwischen Android und dem
+  Forge (z. B. FIR-Phasenkorrektur) und antwortet sein Websocket auf `ws://127.0.0.1:1234` (Port einstellbar), erscheint
+  im Menü die Seite *CamillaDSP*: Zustand, Abtastrate, Puffer, Last, übersteuerte Samples, Pegel Ein/Aus, FIR-Koeffizienten
+  je Abtastrate (`$samplerate$` im Dateinamen, vorab für alle Raten prüfbar), Konfiguration aus einer JSON-Datei, Bypass.
+  Die App lädt nur Konfigurationen, die nie lauter machen (`volume_limit` ≤ 0 dB, keine positive Verstärkung, keine
+  Loudness, Mixer-Summen ≤ 0 dB), und ändert nur Filter, Mixer, Prozessoren und Pipeline; Geräte und Rate bleiben die
+  des Systemdienstes. Die Lautstärke bleibt beim Forge.
+- **GALA aus GPS** (#49): Schalter *Geschwindigkeit aus der App* (Aus/GPS, Vorgabe Aus) im GALA-Block. Der
+  Hintergrunddienst nimmt die GPS-Geschwindigkeit (LocationManager, 1 Hz, geglättet, nur gültige Fixe, nach einer
+  Lücke erst ab zwei übereinstimmenden Fixen, Anstieg höchstens 15 km/h pro Sekunde) und sendet
+  `set system.kmh` jede Sekunde bzw. in der halben Zeitüberschreitung des Blocks, nur an einen GALA-Block mit Quelle
+  „Befehl“. Ohne Fix sendet er nichts, der Forge fällt nach der Zeitüberschreitung auf 0 km/h. Die Standortberechtigung
+  fragt die App erst beim Einschalten.
+
 Der ESP32 öffnet standardmäßig das WLAN `forge-dsp` (Passwort `forge-dsp-setup`, bitte in menuconfig ändern), die App liegt unter http://192.168.4.1/. Optional tritt er zusätzlich einem bestehenden WLAN bei.
+
+Die App-Partition der Brücke ist 1500 KB groß (früher 1 MB). Eine vorhandene Brücke braucht deshalb einmal auch die neue
+Partitionstabelle: `pio run -t upload` schreibt sie mit. Wer die Dateien einzeln mit esptool flasht, muss neben
+`firmware.bin` (0x10000) auch `partitions.bin` (0x8000) schreiben, sonst startet ein Image über 1 MB nicht. Ein Update
+über WLAN gibt es nicht. Die Größe steht in `esp32/platformio.ini`, die Auswahl in menuconfig wirkt hier nicht.
 
 ## Protokoll in Kürze
 
