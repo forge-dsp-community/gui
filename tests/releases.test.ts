@@ -62,6 +62,8 @@ describe("firmware from the releases (#10)", () => {
     expect((await loadReleases("./firmware/", get))?.[0].tag).toBe("v2.1.0");
     expect(await fetchAsset(r, r.assets[0], "./firmware/", get)).toBe(text);
     await expect(fetchAsset({ ...r, assets: [{ ...r.assets[0], sha256: "00" }] }, { ...r.assets[0], sha256: "00" }, "./firmware/", get)).rejects.toThrow(/Prüfsumme/);
+    const none = { ...r.assets[0], sha256: "" };
+    await expect(fetchAsset({ ...r, assets: [none] }, none, "./firmware/", get)).rejects.toThrow(/keine Prüfsumme/);
     expect(await loadReleases("./nothing/", get)).toBeNull();
   });
 });

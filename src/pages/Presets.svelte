@@ -1,7 +1,7 @@
 <script lang="ts">
   import { t } from "../lib/i18n/index.svelte";
   import { saveFile } from "../lib/saveFile";
-  import { app, comparePreset, inName, loadPreset, outName, saveTuningFile, reload, writeOnce, writeRaw } from "../lib/app.svelte";
+  import { app, comparePreset, inName, loadPreset, outName, restoreTuning, saveTuningFile, reloadQuiet, writeOnce } from "../lib/app.svelte";
   import { compareRows, entriesToWrite, inPreset, parseCfg, restorable, stateToEntries, type CompareRow, type Entry } from "../lib/device";
   import CompareTable from "../components/CompareTable.svelte";
 
@@ -38,7 +38,7 @@
     if (!confirm(t("presets.erasePresetNAll", { n: n + 1 }))) return;
     const err = await writeOnce("preset.erase", n);
     await sleep(1500);
-    if (!err && n === loaded) await reload();
+    if (!err && n === loaded) await reloadQuiet();
     return err ? t("presets.eraseRefusedErr", { err }) : t("presets.presetNErased", { n: n + 1 });
   });
   const startWith = (n: number) => run(t("presets.saving"), async () => {
@@ -86,16 +86,16 @@
   const modelFits = $derived(!file || !file.model || file.model === d.identity.model);
   const restore = () => run("Schreibe Abstimmung …", async () => {
     if (!file) return;
-    let errors = 0;
-    progress = { done: 0, total: file.todo.length };
-    for (const [reg, value] of file.todo) {
-      if (await writeRaw(reg, value)) errors++;
-      progress.done++;
+    const todo = file.todo, n = todo.length;
+    progress = { done: 0, total: n };
+    let errors: number, muted: boolean;
+    try {
+      ({ bad: errors, muted } = await restoreTuning(todo, (done) => { if (progress) progress.done = done; }));
+    } finally {
+      progress = null;
     }
-    progress = null;
-    const n = file.todo.length;
     file = null;
-    await reload();
+    if (muted) return t("presets.restoreMuted", { ok: n - errors, n, bad: errors });
     return errors ? t("presets.okNValuesWritten", { ok: n - errors, n, bad: errors }) : t("presets.nValuesWritten", { n });
   });
 </script>
