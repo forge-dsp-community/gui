@@ -16,9 +16,9 @@ beforeEach(async () => {
 }, 15_000);
 afterEach(async () => { off.forEach((f) => f()); off = []; await disconnect(); vi.restoreAllMocks(); });
 
-async function drag(ms: number) {
+async function drag(ms: number, reg = "gain.out.1", step = 1) {
   const from = lines.length, t0 = performance.now();
-  for (let v = 0; performance.now() - t0 < ms; v = (v + 1) % 220) { write("gain.out.1", v); await new Promise((r) => setTimeout(r, 4)); }
+  for (let v = 0; performance.now() - t0 < ms; v = (v + step) % 220) { write(reg, v); await new Promise((r) => setTimeout(r, 4)); }
   const got = lines.slice(from);
   const at = [t0, ...got.filter((l) => l.text.startsWith("get.")).map((l) => l.at), performance.now()];
   return { got, longest: Math.max(...at.slice(1).map((x, i) => x - at[i])) };
@@ -46,4 +46,14 @@ it("no page shows levels: only the fader", async () => {
   const { got } = await drag(1000);
   expect(got.filter((l) => l.text.startsWith("get."))).toEqual([]);
   expect(app.error).toBe("");
+}, 15_000);
+
+it("S/PDIF level: rarer while it moves fast, as often as elsewhere while it moves slowly", async () => {
+  off = [watchLevels("out")];
+  const gets = (r: { got: { text: string }[] }) => r.got.filter((l) => l.text.startsWith("get.")).length;
+  const fast = gets(await drag(3000, "gain.spdif.1", 2));     // about 8 counts per value
+  expect(fast).toBeGreaterThanOrEqual(2);
+  expect(fast).toBeLessThanOrEqual(4);
+  const slow = gets(await drag(3000, "gain.spdif.2", 0.1));
+  expect(slow).toBeGreaterThanOrEqual(5);
 }, 15_000);

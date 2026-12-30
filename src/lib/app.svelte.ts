@@ -1030,6 +1030,8 @@ interface Slot {
   next?: Value;
   /** the value sent last while the slot exists; undefined: unknown (failed, or the device may have changed) */
   sent?: string;
+  /** how far the last value was from the one before (#99) */
+  step?: number;
   /** requests without an answer yet */
   open: number;
   /** the last value did not arrive: read back what the device has */
@@ -1056,6 +1058,7 @@ export function write(reg: string, value: Value) {
 function sendNext(reg: string, s: Slot) {
   const v = s.next!, text = JSON.stringify(v);
   s.next = undefined;
+  s.step = s.sent === undefined ? 0 : Math.abs(Number(v) - Number(s.sent));
   s.sent = text;
   s.failed = false;
   s.open++;
@@ -1146,10 +1149,14 @@ export function watchLevels(kind: "in" | "out" | "spdif"): () => void {
 /** While a control is dragged something is always being written. The levels go on, one read at a time and
  *  less often (#99): a read takes the time of about one step of the fader. Everything else waits. */
 const DRAG_VU_MS = 300;
+/** The S/PDIF level takes the Forge longest: each read shows as a coarser step, so while it moves by more than
+ *  1 dB (2 counts) per value the levels are read only about once a second. */
+const DRAG_VU_SPDIF_MS = 1000;
+const dragVuMs = () => ([...slots].some(([reg, s]) => reg.startsWith("gain.spdif.") && (s.step ?? 0) > 2) ? DRAG_VU_SPDIF_MS : DRAG_VU_MS);
 let levelsAt = 0, dragTurn = 0;
 async function poll() {
   const c = client, dragging = app.writing > 0;
-  if (!c || polling || app.status !== "online" || (dragging && Date.now() - levelsAt < DRAG_VU_MS) || app.exclusive || app.bootloader) return;
+  if (!c || polling || app.status !== "online" || (dragging && Date.now() - levelsAt < dragVuMs()) || app.exclusive || app.bootloader) return;
   if (typeof document !== "undefined" && document.hidden) return;
   if (!dragging) tick++;
   let regs: string[] = [];
