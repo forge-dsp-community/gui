@@ -5,7 +5,7 @@ Neue Bedienoberfläche für **Forge DSP** und **ETON CORE D8** als Nachfolger de
 | Weg | Wie | Voraussetzung |
 |---|---|---|
 | **Browser, USB** | https://forge-dsp-community.github.io/gui/ → Web Serial → USB-COM des Forge (CP2102, 38400 8N1) | Chrome, Edge oder ein Firefox mit Web Serial; nichts zu installieren |
-| **Desktop-App, USB** | Dieselbe Oberfläche als Programm: [Releases](https://github.com/forge-dsp-community/gui/releases) (Windows msi oder portable exe, Linux deb, rpm, AppImage, Flatpak, macOS dmg). Dateien mit „Speichern unter“, serielle Anschlüsse direkt | nichts weiter; macOS beim ersten Start per Rechtsklick › Öffnen (unsigniert) |
+| **Desktop-App, USB** | Dieselbe Oberfläche als Programm: [Releases](https://github.com/forge-dsp-community/gui/releases) (Windows msi oder portable exe, Linux deb, rpm, AppImage, Flatpak, macOS dmg). Dateien mit „Speichern unter“, serielle Anschlüsse direkt | nichts weiter; Windows und macOS warnen beim ersten Start ([unsigniert](#unsignierte-desktop-app-öffnen)) |
 | **Android-App, USB** | Für Android-Headunits (7", 1024×600): dieselbe Oberfläche, Startseite *Fahrzeug* mit großen Tasten (Preset, Lautstärke, Mute, Quelle, GALA, Status), Touch-Layout. Der Forge per USB am Headunit, die App startet beim Einstecken. APK aus den [Releases](https://github.com/forge-dsp-community/gui/releases) bzw. als Artefakt des Workflows `android` | Android 7 oder neuer mit USB-Host und aktueller System-WebView (Chrome 94+); Installation aus unbekannten Quellen erlauben |
 | **ESP32** | Der ESP32 steckt am RS485-Master/Slave-Port, öffnet ein WLAN und liefert die App selbst aus. Die App spricht per WebSocket, der ESP reicht die Zeilen zur UART durch | ESP32 mit 3,3-V-Full-Duplex-Transceiver, siehe [docs/hardware-esp32.md](docs/hardware-esp32.md) |
 
@@ -20,6 +20,17 @@ Center (Übersicht mit `?`). Viele Funktionen
 nutzen die Erweiterungen der Port-Firmware ab 2.1.0; mit der Original-Firmware 1.11.6000 funktioniert alles, was diese
 kann. Zum Ansehen ohne Gerät: `?demo`. Am DEV-Gerät (Forge 96ELN) im Browser geprüft: Verbinden, Pegel, Speicherkarte
 und Log, Firmware-Update aus dem Release.
+
+## Unsignierte Desktop-App öffnen
+
+Die Pakete für Windows und macOS sind nicht signiert, dafür bräuchte es kostenpflichtige Zertifikate. Beide Systeme
+warnen deshalb beim ersten Start. Vorher lässt sich die Datei mit der `SHA256SUMS` des Releases vergleichen.
+
+- **Windows** („Der Computer wurde durch Windows geschützt“): *Weitere Informationen* › *Trotzdem ausführen*.
+- **macOS:** die App einmal öffnen und die Meldung schließen. Dann *Systemeinstellungen* › *Datenschutz & Sicherheit*,
+  unter *Sicherheit* auf *Dennoch öffnen* und mit dem Passwort bestätigen. Der Knopf steht dort etwa eine Stunde lang.
+  Auf älteren macOS-Versionen (vor 15) genügt Rechtsklick › *Öffnen*.
+- Meldet macOS, die App sei „beschädigt“, hilft im Terminal: `xattr -dr com.apple.quarantine "/Applications/Forge DSP.app"`
 
 ## Aufbau
 
